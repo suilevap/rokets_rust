@@ -1,6 +1,6 @@
 # One brain for every car
 
-Status: agreed design, not built yet. Supersedes the separate "assist"
+Status: agreed design; step 1 (the Orders API) is built. Supersedes the separate "assist"
 machinery of `docs/plans/SMART_CONTROLS.md` in the long run; the Smart
 scheme keeps working while it is moved over step by step.
 
@@ -30,13 +30,18 @@ when an order ended. The blocks do the driving.
   `AiBlackboard` like any AI car, filled by the same gather, plus what the
   player needs (manual stick, energy, the lock and soft target over cars
   and damageable things, gadget state).
-- **Orders API**: one message, `GiveOrder { car, order, mode }`, from any
-  source; the order queue becomes a component of its own (so an order sent
-  before the brain exists is kept, not lost as today). Every order gets an
-  id; the brain answers `OrderEnded { car, id, outcome }` (ok, failed,
-  cancelled, superseded, timed out), and `OrderSuspended` / `OrderResumed`.
-  Orders are serialisable (entities as map ids at the edge), so an outer
-  API (an LLM, a socket) is easy to add later; it is not a goal now.
+- **Orders API** (built, step 1; `src/ai/order_queue.rs`): one message,
+  `GiveOrder { car, order, removal, source, id }` (with `ClearOrders { car }`,
+  both carried by the `OrderCommand` enum so a clear and a give keep their
+  order), from any source; the order queue is a component of the car (so an
+  order sent before the brain exists is kept, not lost as before), the
+  blackboard holding the copy the tree reads. Every order has an `OrderId`
+  (from the `OrderIds` resource, taken by the sender); the brain answers
+  `OrderEnded { car, id, outcome }` once for each order that leaves its queue:
+  `Done`, `Failed`, `Cleared`, `Gone`. Still to come with step 2: `Cancelled`,
+  `Superseded`, `TimedOut`, and `OrderSuspended` / `OrderResumed`. Orders
+  are not serialisable yet (they hold entities; an outer API will translate
+  them to map ids at its edge, and is not a goal now).
 - **Composite orders**: an order may carry several things at once ("go
   there, and this is your target"); its data is put on the blackboard and
   each block reads its part.

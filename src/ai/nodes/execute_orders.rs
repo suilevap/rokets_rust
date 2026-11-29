@@ -4,7 +4,10 @@
 //! update it ran the tree the first order held (`Orders.PeekOrder()`), or
 //! failed with none, and when that tree ended (`Ok` or `Fail`) told the
 //! queue (`OnComplete` → `Orders.EndOrder(status)`), which drops the order
-//! as its `OrderRemoveCondition` says ([`OrderQueue::end`]).
+//! as its `OrderRemoveCondition` says ([`OrderQueue::end`]). The queue the
+//! node looks at is the blackboard's copy of the car's component, and it ends
+//! orders by [`AiBlackboard::end_order`], which also notes the end for the
+//! component (`ai::order_queue`).
 //!
 //! Here the orders are data ([`OrderKind`]) and the node holds the trees the
 //! order actions built, one for each kind ([`trees::move_order`],
@@ -50,7 +53,7 @@ use crate::ai::orders::Orders;
 
 /// Whether `order` is still the first in the queue.
 fn is_first(queue: &OrderQueue, order: &Order) -> bool {
-    queue.peek().is_some_and(|first| first.serial() == order.serial())
+    queue.peek().is_some_and(|first| first.id == order.id)
 }
 
 /// Which of the four trees carries out an order.
@@ -142,7 +145,7 @@ where
             _ => run!(3),
         };
         if !result.is_running() && is_first(&bb.order_queue, &order) {
-            bb.order_queue.end(matches!(result, NodeResult::Success));
+            bb.end_order(matches!(result, NodeResult::Success));
         }
         result
     }

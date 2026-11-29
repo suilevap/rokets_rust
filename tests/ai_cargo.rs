@@ -17,7 +17,8 @@ use flatbt_bevy::prelude::*;
 use tilerider::actions::{ActionsPlugin, CurrentActions, run};
 use tilerider::ai::order_queue::OrdersPlugin;
 use tilerider::ai::trees::order_executor_ai;
-use tilerider::ai::{AiBlackboard, Body, GadgetButton, MagnetState, Navigation, OrderKind, Orders, Thing, tick_mode};
+use tilerider::ai::{AiBlackboard, Body, GadgetButton, MagnetState, Navigation, OrderIds, OrderKind, OrderQueue, OrderSource, Orders, Thing, tick_mode};
+use tilerider::car::control::Team;
 use tilerider::button::Press;
 use tilerider::content::actions::defs::OrderType;
 use tilerider::content::map::MapData;
@@ -130,6 +131,7 @@ struct Rig<B: TreeBuilder<AiBlackboard, Orders>> {
     ran: Vec<String>,
     /// The nearest the car came to each of the points asked after.
     nearest: Vec<(Vec2, f32)>,
+    ids: OrderIds,
 }
 
 impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Rig<B> {
@@ -153,6 +155,7 @@ impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Rig<B> {
             button: Button { pos: Vec2::ZERO, radius: 2.5, press: Press::new(false), until_look: 0.25 },
             ran: Vec::new(),
             nearest: Vec::new(),
+            ids: OrderIds::default(),
         }
     }
 
@@ -161,7 +164,8 @@ impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Rig<B> {
     }
 
     fn order(&mut self, kind: OrderKind, removal: OrderType) {
-        self.bb.order_queue.enqueue(kind, removal);
+        let id = self.ids.allocate();
+        self.bb.order_queue.enqueue(id, kind, removal, OrderSource::Map);
     }
 
     fn move_cargo(&mut self, to: Vec2, radius: f32, drop_at: Option<Vec2>, removal: OrderType) {
@@ -617,15 +621,22 @@ fn app(items: &str) -> (App, Entity, Entity, Entity) {
     let map = LoadedMap { data, grid, light, cell: CellSize::from_map_scale(64.0), cars: default(), list: default(), sprites: default() };
     let mut app = App::new();
     app.add_plugins((ActionsPlugin, OrdersPlugin)).insert_resource(CurrentActions(actions)).insert_resource(map);
-    let car = app.world_mut().spawn((MapId(4002), AiBlackboard::new(1))).id();
+    let car = app.world_mut().spawn((MapId(4002), Team(0), AiBlackboard::new(1))).id();
     let cargo = app.world_mut().spawn((MapId(1007), Position(Vec2::ZERO))).id();
     let button = app.world_mut().spawn(MapId(5005)).id();
     (app, car, cargo, button)
 }
 
+/// What the actions run by `run` have sent, applied to the cars' queues as
+/// the fixed step does (and so copied to the blackboards).
+fn step(app: &mut App) {
+    app.world_mut().run_schedule(FixedUpdate);
+}
+
 fn queue(app: &App, car: Entity) -> Vec<OrderKind> {
-    let bb = app.world().entity(car).get::<AiBlackboard>().unwrap();
-    let mut queue = bb.order_queue.clone();
+    let Some(mut queue) = app.world().entity(car).get::<OrderQueue>().cloned() else {
+        return vec![];
+    };
     let mut kinds = vec![];
     while let Some(order) = queue.peek() {
         kinds.push(order.kind);
@@ -648,8 +659,9 @@ fn the_cargo_orders_are_queued_with_their_points_and_radius_in_the_world() {
     let cell = app.world().resource::<LoadedMap>().cell;
     assert!(run(app.world_mut(), "Carry", None, 0));
     assert!(run(app.world_mut(), "CarryAnywhere", None, 0));
+    step(&mut app);
     let bb = app.world().entity(car).get::<AiBlackboard>().unwrap();
-    assert_eq!(bb.order_queue.len(), 2);
+    assert_eq!(bb.order_queue.len(), 2, "the tree's copy");
     let kinds = queue(&app, car);
     assert_eq!(
         kinds[0],
@@ -664,16 +676,21 @@ fn a_grab_order_sets_the_action_on_grab_at_once_and_item_zero_is_the_actor() {
     let (mut app, car, cargo, _) = app(
         r#"<Item Type="GameLibrary.GrabCargoOrder"><Name>Grab</Name><ItemId>0</ItemId><CargoItemId>0</CargoItemId>
              <ActionOnGrab>OnGrab</ActionOnGrab></Item>
+           <Item Type="GameLibrary.AIClearOrders"><Name>ClearAll</Name><ItemId>4002</ItemId></Item>
            <Item Type="GameLibrary.GrabCargoOrder"><Name>GrabPlain</Name><ItemId>4002</ItemId><CargoItemId>1007</CargoItemId></Item>"#,
     );
     // Item 0 is the car (or the cargo) that set the action off.
     assert!(run(app.world_mut(), "GrabPlain", Some(4002), 0));
+    step(&mut app);
     assert_eq!(queue(&app, car), [OrderKind::GrabCargo { cargo }]);
     assert_eq!(app.world().entity(car).get::<AiBlackboard>().unwrap().map_action_on_trigger, None);
     // The cargo is the actor: a car grabbing itself, but the action is set
     // before the order's turn.
-    app.world_mut().entity_mut(car).get_mut::<AiBlackboard>().unwrap().order_queue.clear();
+    run(app.world_mut(), "ClearAll", Some(4002), 0);
+    step(&mut app);
+    assert!(queue(&app, car).is_empty());
     run(app.world_mut(), "Grab", Some(4002), 0);
+    step(&mut app);
     let bb = app.world().entity(car).get::<AiBlackboard>().unwrap();
     assert_eq!(bb.map_action_on_trigger.as_deref(), Some("OnGrab"));
     assert_eq!(bb.order_queue.len(), 1);
@@ -686,8 +703,10 @@ fn a_press_button_order_names_the_button_by_its_own_id() {
            <Item Type="GameLibrary.PressButtonOrder"><Name>PressNone</Name><ButtonId>5999</ButtonId><ItemId>4002</ItemId></Item>"#,
     );
     run(app.world_mut(), "PressNone", None, 0);
+    step(&mut app);
     assert!(queue(&app, car).is_empty(), "no such button: no order");
     run(app.world_mut(), "Press", None, 0);
+    step(&mut app);
     assert_eq!(queue(&app, car), [OrderKind::PressButton { button }]);
 }
 
@@ -699,5 +718,6 @@ fn an_order_for_a_car_or_cargo_that_is_not_there_is_not_queued() {
     );
     run(app.world_mut(), "NoCargo", None, 0);
     run(app.world_mut(), "NoCar", None, 0);
+    step(&mut app);
     assert!(queue(&app, car).is_empty());
 }

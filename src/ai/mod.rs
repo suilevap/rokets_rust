@@ -19,7 +19,7 @@
 //! | [`blackboard`] | [`AiBlackboard`]: what the trees read and write | `AiBlackboard` |
 //! | [`nodes`] | the shared nodes: `timer` (`ThinkTimer`), `while_target_alive`, `All`, `Optional`, `FindNearestEnemy`, `FireToTarget`, `MoveBase`, `MoveToPoint`, `FollowBy`, … | `BTLib`, `BTActions/*` |
 //! | [`trees`] | the trees put together from them: `TurretAi`, `ChaserAi`, `FollowPathAi`, `AttackerAiVer2`, `ZombieFlocking`, `HammerAi`, … and their subtrees | `BTActionFactory` |
-//! | [`order_queue`] | [`OrderQueue`]: the orders a map gives a car (`MoveOrder`, `AIClearOrders`) | `OrdersManager`, `ActionRunner.MoveOrderRun`, `AIClearOrdersRun` |
+//! | [`order_queue`] | the Orders API: [`GiveOrder`], [`ClearOrders`], [`OrderEnded`], the [`OrderQueue`] component, the map's order actions (`MoveOrder`, `AIClearOrders`) | `OrdersManager`, `ActionRunner.MoveOrderRun`, `AIClearOrdersRun` |
 //! | [`navigation`] | [`Navigation`]: the map's navigation graph ([`crate::map::nav`]) as a resource, `SetPath`, `--nav` | `MapManager._navigation`, `ActionRunner.SetPathRun` |
 //! | [`fire`] | `AlwaysShoot`, `ShootPattern`: plain controls, not trees | `AiSimpleControl`, `PeriodicFireControl` |
 //!
@@ -202,7 +202,9 @@ use crate::weapon::Weapon;
 pub use fire::{AlwaysShoot, ShootPattern};
 pub use blackboard::{AiBlackboard, Alert, Body, Effect, Foe, Gun, MagnetState, Mate, Mind, Thing};
 pub use navigation::{Navigation, SharedTerrain};
-pub use order_queue::{Order, OrderKind, OrderQueue};
+pub use order_queue::{
+    ClearOrders, GiveOrder, Order, OrderCommand, OrderEnded, OrderGiver, OrderId, OrderIds, OrderKind, OrderOutcome, OrderQueue, OrderSource,
+};
 pub use orders::{GadgetButton, Orders};
 
 pub struct AiPlugin;
@@ -273,6 +275,8 @@ impl Plugin for AiPlugin {
 /// id). Controls that are not live (the behaviour-tree ones, `AINone`) leave
 /// the car with none.
 pub fn set_control(car: &mut EntityCommands, control: &str, seed: u64) {
+    // A new control starts with no orders (`AIBTBaseControl.Init`).
+    car.queue(order_queue::forget_orders);
     car.remove::<(AiBlackboard, AlwaysShoot, ShootPattern)>()
         .stop_behavior(trees::turret_ai)
         .stop_behavior(trees::chaser_ai)
