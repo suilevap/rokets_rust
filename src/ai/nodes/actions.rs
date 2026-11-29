@@ -5,6 +5,7 @@ use bevy::prelude::Entity;
 use flatbt::{BtAction, NodeResult};
 
 use crate::ai::blackboard::{AiBlackboard, Foe};
+use crate::ai::fire_blocks::{self, Facts, FirePolicy, Lead};
 use crate::ai::orders::Orders;
 
 /// `BTActions/FindNearestEnemy`: picks the target. Whoever last hurt the car
@@ -49,15 +50,11 @@ fn nearest_enemy(bb: &AiBlackboard) -> Option<Entity> {
     let scan = bb.scan_distance;
     // `EntitiesHelper.GetBest`: the least `|dx| + |dy|`, the first of equals.
     let best = |skip: Option<Entity>| {
-        let mut best: Option<(f32, Entity)> = None;
-        for f in bb.enemies().filter(|f| Some(f.entity) != skip) {
+        fire_blocks::nearest_by(bb.enemies().filter(|f| Some(f.entity) != skip), |f| {
             let d = (f.pos - bb.pos).abs();
-            let manhattan = d.x + d.y;
-            if manhattan < best.map_or(f32::MAX, |b| b.0) {
-                best = Some((manhattan, f.entity));
-            }
-        }
-        best.map(|b| b.1)
+            d.x + d.y
+        })
+        .map(|f| f.entity)
     };
     match bb.live_target() {
         Some(last) if last.team != bb.team && last.pos.distance_squared(bb.pos) < scan * scan => {
@@ -71,7 +68,14 @@ fn nearest_enemy(bb: &AiBlackboard) -> Option<Entity> {
 /// Where the target will be `predict` seconds from now (`GetSimplePredictionPosition`),
 /// as a direction from the car: `ToGoWorld` and `SafeNormalize`.
 fn direction_to(foe: &Foe, from: Vec2, predict: f32) -> Vec2 {
-    (foe.pos + foe.vel * predict - from).normalize_or_zero()
+    fire_blocks::aim_direction(Lead::Seconds(predict), from, foe.pos, foe.vel, 0.0)
+}
+
+/// Whether the gun, as it points now, is on a target at `target` of `radius`
+/// (`TargetInFireRange`, the radius scaled by `FireAccuracy`): the enemies'
+/// [`FirePolicy`] asks only that ([`fire_blocks::pointing`]).
+fn on_target(ctx: &AiBlackboard, gun: &crate::ai::blackboard::Gun, target: Vec2, radius: f32) -> bool {
+    fire_blocks::pointing(&FirePolicy::enemy(0.0, ctx.fire_accuracy), gun.complex, &gun.range, target, radius)
 }
 
 /// `BTActions/FireToTarget(predictSec)`: aims the gun at where the target
@@ -109,9 +113,19 @@ impl BtAction<AiBlackboard, Orders> for FireToTarget {
         let (Some(foe), Some(gun)) = (ctx.live_target(), ctx.gun) else {
             return Orders::default();
         };
+        // The enemies' policy: no reach test (the node's own sight gates it),
+        // no pulses, no energy pause, no blast safety.
+        let policy = FirePolicy::enemy(self.predict, ctx.fire_accuracy);
+        let facts = Facts {
+            in_reach: fire_blocks::in_reach(&policy, ctx.pos, foe.pos, gun.range.range, || false),
+            pointing: fire_blocks::pointing(&policy, gun.complex, &gun.range, foe.pos, foe.radius),
+            dry: false,
+            held: false,
+        };
+        let pull = fire_blocks::pull(&policy, false, &mut 0.0, ctx.step, facts);
         Orders {
-            aim_dir: Some(direction_to(foe, ctx.pos, self.predict)),
-            fire: gun.range.contains(foe.pos, foe.radius * ctx.fire_accuracy),
+            aim_dir: Some(fire_blocks::aim_direction(policy.lead, ctx.pos, foe.pos, foe.vel, 0.0)),
+            fire: pull.fire,
             ..Orders::default()
         }
     }
@@ -310,8 +324,7 @@ impl BtAction<AiBlackboard, Orders> for TryFireToAnyone {
         let Some(gun) = ctx.gun else {
             return Orders::default();
         };
-        let accuracy = ctx.fire_accuracy;
-        let someone = ctx.enemies().any(|e| gun.range.contains(e.pos, e.radius * accuracy));
+        let someone = ctx.enemies().any(|e| on_target(ctx, &gun, e.pos, e.radius));
         if someone && ctx.now() > *until {
             *until = ctx.now() + self.period as f64;
             return Orders { fire: true, ..Orders::default() };
@@ -446,7 +459,7 @@ impl BtAction<AiBlackboard, Orders> for AimToTarget {
             return false;
         };
         ctx.can_see_target()
-            && (((ctx.now() - started) as f32) < self.min_time || !gun.range.contains(foe.pos, foe.radius * ctx.fire_accuracy))
+            && (((ctx.now() - started) as f32) < self.min_time || !on_target(ctx, &gun, foe.pos, foe.radius))
     }
 
     fn tick(&self, _: &mut f64, ctx: &mut AiBlackboard, _: ()) -> Orders {
@@ -466,7 +479,7 @@ impl BtAction<AiBlackboard, Orders> for AimToTarget {
     fn complete(&self, _: &mut f64, ctx: &mut AiBlackboard, _: ()) -> bool {
         match (ctx.live_target(), ctx.gun) {
             (Some(foe), Some(gun)) => {
-                ctx.can_see_target() && gun.range.contains(foe.pos, foe.radius * ctx.fire_accuracy)
+                ctx.can_see_target() && on_target(ctx, &gun, foe.pos, foe.radius)
             }
             _ => false,
         }

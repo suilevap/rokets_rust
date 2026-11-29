@@ -22,6 +22,7 @@
 //! | [`player`] | the player's car in the brain while the Smart scheme is on: [`PlayerBrain`], its blackboard's [`PlayerView`], the manual-stick mask ([`player::masks_movement`], [`player::write_orders`]) and `OrderOutcome::Cancelled`; no tree, nothing drives the car through it yet | (new) |
 //! | [`order_queue`] | the Orders API: [`GiveOrder`] (with an [`OrderMode`], priorities by [`OrderSource`], preemption: [`OrderSuspended`], [`OrderResumed`]), [`ClearOrders`], [`OrderEnded`], the [`OrderQueue`] component, the map's order actions (`MoveOrder`, `AIClearOrders`) | `OrdersManager`, `ActionRunner.MoveOrderRun`, `AIClearOrdersRun` |
 //! | [`navigation`] | [`Navigation`]: the map's navigation graph ([`crate::map::nav`]) as a resource, `SetPath`, `--nav` | `MapManager._navigation`, `ActionRunner.SetPathRun` |
+//! | [`fire_blocks`] | the shared blocks for acquiring a target, aiming and firing, over plain data, with a [`fire_blocks::FirePolicy`] for what differs between the enemies and the Smart player (`FireToTarget`'s aim and trigger, `FindNearestEnemy`'s nearest pick, the assist's lead, reach, pointing, pulses, energy pause, blast safety) | (new; `FireToTarget`, `TargetInFireRange`) |
 //! | [`fire`] | `AlwaysShoot`, `ShootPattern`: plain controls, not trees | `AiSimpleControl`, `PeriodicFireControl` |
 //!
 //! The controls that are live:
@@ -176,6 +177,7 @@
 
 pub mod blackboard;
 pub mod fire;
+pub mod fire_blocks;
 pub mod navigation;
 pub mod nodes;
 pub mod order_queue;
