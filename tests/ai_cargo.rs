@@ -17,7 +17,10 @@ use flatbt_bevy::prelude::*;
 use tilerider::actions::{ActionsPlugin, CurrentActions, run};
 use tilerider::ai::order_queue::OrdersPlugin;
 use tilerider::ai::trees::order_executor_ai;
-use tilerider::ai::{AiBlackboard, Body, GadgetButton, MagnetState, Navigation, OrderIds, OrderKind, OrderQueue, OrderSource, Orders, Thing, tick_mode};
+use tilerider::ai::{
+    AiBlackboard, Body, GadgetButton, MagnetState, Navigation, Order, OrderId, OrderIds, OrderKind, OrderMode, OrderQueue, OrderSource, Orders, Thing,
+    tick_mode,
+};
 use tilerider::car::control::Team;
 use tilerider::button::Press;
 use tilerider::content::actions::defs::OrderType;
@@ -168,6 +171,18 @@ impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Rig<B> {
         self.bb.order_queue.enqueue(id, kind, removal, OrderSource::Map);
     }
 
+    /// An order given as `apply_orders` gives it: queued by its source's
+    /// priority, and the tree told to think at once when it displaces the
+    /// first.
+    fn give(&mut self, kind: OrderKind, removal: OrderType, source: OrderSource, mode: OrderMode) -> OrderId {
+        let id = self.ids.allocate();
+        let given = self.bb.order_queue.give(Order { kind, removal, id, source }, mode);
+        if given.interrupts {
+            self.bb.interrupt_orders();
+        }
+        id
+    }
+
     fn move_cargo(&mut self, to: Vec2, radius: f32, drop_at: Option<Vec2>, removal: OrderType) {
         self.order(OrderKind::MoveCargo { cargo: id(CARGO), to, radius, drop_at }, removal);
     }
@@ -277,7 +292,8 @@ impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Rig<B> {
             None => {}
         }
         let cancel = self.bb.take_gadget_cancel();
-        orders.write_gadget(&mut self.intent, cancel);
+        let release = self.bb.take_gadget_release(self.intent.gadget);
+        orders.write_gadget(&mut self.intent, cancel || release);
         self.ran.extend(self.bb.take_actions());
         self.work_the_magnet();
         // The car: it drives as its stick says (a static one stands).
@@ -720,4 +736,112 @@ fn an_order_for_a_car_or_cargo_that_is_not_there_is_not_queued() {
     run(app.world_mut(), "NoCar", None, 0);
     step(&mut app);
     assert!(queue(&app, car).is_empty());
+}
+
+// Priorities: a higher order preempts a cargo order, which lets go of the
+// magnet and is carried out afresh when it is first again.
+
+/// Steps until the car holds the gadget button (a grab or a drop is under
+/// way), at most `secs`.
+fn until_button_held<B: TreeBuilder<AiBlackboard, Orders> + Copy>(car: &mut Rig<B>, secs: f32) {
+    for _ in 0..(secs / DT) as usize {
+        car.step();
+        if car.intent.gadget {
+            return;
+        }
+    }
+    panic!("the button was never held: {}", car.path());
+}
+
+/// Steps until the queue holds `left` orders, at most `secs`.
+fn until_left<B: TreeBuilder<AiBlackboard, Orders> + Copy>(car: &mut Rig<B>, left: usize, secs: f32) {
+    for _ in 0..(secs / DT) as usize {
+        car.step();
+        if car.bb.order_queue.len() == left {
+            return;
+        }
+    }
+    panic!("{} orders left, not {left}: {}", car.bb.order_queue.len(), car.path());
+}
+
+#[test]
+fn a_preempted_grab_lets_go_of_the_button_and_the_magnet_and_is_carried_out_afresh_later() {
+    let mut car = rig(ROOM, at(1.0, 2.0));
+    car.cargo.pos = at(6.0, 2.0);
+    let grab = car.give(OrderKind::GrabCargo { cargo: id(CARGO) }, OrderType::RemoveOnSuccess, OrderSource::Map, OrderMode::Queue);
+    until_button_held(&mut car, 20.0);
+    assert_eq!(car.magnet.cancelled, 0);
+    let tap = car.give(OrderKind::Move { to: at(1.0, 5.0) }, OrderType::RemoveOnSuccess, OrderSource::Player, OrderMode::Replace);
+    car.step();
+    // The button is let go and the gadget cancelled (the magnet's
+    // activity ends), at once, not at the next think.
+    assert!(!car.intent.gadget, "the button is let go");
+    assert_eq!(car.magnet.cancelled, 1);
+    assert!(!car.towing());
+    // The grab keeps its place behind the tap, not ended.
+    assert_eq!(car.bb.order_queue.iter().map(|o| o.id).collect::<Vec<_>>(), [tap, grab]);
+    assert_eq!(car.bb.executing.map(|o| o.id), Some(tap));
+    until_left(&mut car, 1, 20.0);
+    // Resumed: the grab starts over (drives up, waits a second, holds the
+    // button) and takes the cargo.
+    car.run_until_done(60.0).expect("the grab is done after the resume");
+    assert!(car.towing());
+    assert_eq!(car.magnet.cancelled, 1, "cancelled once, by the preemption");
+}
+
+#[test]
+fn a_superseded_cargo_order_lets_go_of_the_button_too() {
+    let mut car = rig(ROOM, at(1.0, 2.0));
+    car.cargo.pos = at(6.0, 2.0);
+    car.give(OrderKind::GrabCargo { cargo: id(CARGO) }, OrderType::RemoveOnSuccess, OrderSource::Player, OrderMode::Replace);
+    until_button_held(&mut car, 20.0);
+    let tap = car.give(OrderKind::Move { to: at(1.0, 5.0) }, OrderType::RemoveOnSuccess, OrderSource::Player, OrderMode::Replace);
+    car.step();
+    assert!(!car.intent.gadget);
+    assert_eq!(car.magnet.cancelled, 1);
+    assert_eq!(car.bb.order_queue.iter().map(|o| o.id).collect::<Vec<_>>(), [tap], "the grab is gone");
+    car.run_until_done(30.0).expect("the tap's order is done");
+    assert!(!car.towing());
+}
+
+#[test]
+fn a_preempted_order_that_is_not_holding_the_button_leaves_the_rope_alone() {
+    let mut car = rig(ROOM, at(1.0, 2.0));
+    car.cargo.pos = at(3.0, 2.0);
+    car.move_cargo(at(8.0, 4.0), 1.0, Some(at(7.0, 4.0)), OrderType::RemoveOnSuccess);
+    // Towing, button let go, driving to the drop position.
+    for _ in 0..(40.0 / DT) as usize {
+        car.step();
+        if car.towing() && !car.intent.gadget {
+            break;
+        }
+    }
+    assert!(car.towing() && !car.intent.gadget, "{}", car.path());
+    car.run(0.5);
+    assert!(car.towing() && !car.intent.gadget);
+    car.give(OrderKind::Move { to: at(1.0, 5.0) }, OrderType::RemoveOnSuccess, OrderSource::Player, OrderMode::Queue);
+    car.run(0.2);
+    assert!(car.towing(), "the cargo stays on the rope");
+    assert_eq!(car.magnet.cancelled, 0);
+}
+
+#[test]
+fn a_resumed_cargo_order_whose_cargo_is_gone_fails_cleanly() {
+    let mut car = rig(ROOM, at(1.0, 2.0));
+    car.cargo.pos = at(6.0, 2.0);
+    car.move_cargo(at(2.0, 4.0), 1.0, None, OrderType::RemoveOnTry);
+    until_button_held(&mut car, 20.0);
+    car.give(OrderKind::Move { to: at(1.0, 5.0) }, OrderType::RemoveOnSuccess, OrderSource::Player, OrderMode::Replace);
+    car.step();
+    assert!(!car.intent.gadget);
+    // While the player's order is carried out the cargo is destroyed.
+    car.cargo.gone = true;
+    until_left(&mut car, 1, 20.0);
+    // The cargo order starts afresh, finds no cargo and fails; it is a
+    // `RemoveOnTry` order, so it is dropped, and nothing holds the magnet.
+    car.run_until_done(5.0).expect("the order failed and was dropped");
+    assert!(!car.intent.gadget && !car.towing());
+    assert_eq!(car.magnet.cancelled, 1, "only the preemption cancelled");
+    car.run(1.0);
+    assert!(car.act.is_none());
 }

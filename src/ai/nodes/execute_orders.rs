@@ -24,12 +24,36 @@
 //!   dropped, a `RemoveOnSuccess` one is tried again at the next think);
 //! - the order's tree ends: its result says `Ok` or `Fail`, and the order
 //!   has ended so;
-//! - the order is no longer first (`AIClearOrders`): between thinks the
+//! - the order is no longer first (`AIClearOrders`; with priorities see below): between thinks the
 //!   tree is still ticked by itself (`Context.Run()` does not go through
 //!   the `DynamicNode`); the next thinking pass finds another order or none
 //!   and the node fails, the tree left without finishing (the stick, the
 //!   path and the gadget's button stay as they were) and no order ended. A
 //!   tree that ends before that thinking pass ends no order either.
+//!
+//! Added by the priorities (`docs/plans/AI_COMPOSITION.md`, step 2): the
+//! order may also be no longer first because a higher one was put before it
+//! (it waits in the queue, **suspended**) or a `Replace` dropped it
+//! (**superseded**). The queue tells the blackboard
+//! ([`AiBlackboard::interrupt_orders`]), whose next gather makes the tree
+//! think at once and sets [`order_interrupted`](AiBlackboard::order_interrupted)
+//! for that tick. The node, entered in that thinking pass with the old order
+//! still its state, then **aborts** it: its state is replaced by a fresh one,
+//! which drops the order's subtree at once (the path it followed, its timers,
+//! its running action: `flatbt` keeps no state outside the node), the
+//! magnet's button is let go if the order was a cargo one
+//! ([`AiBlackboard::release_gadget`]: `carry_out` cancels the gadget when the
+//! car holds the button, as a failed grab or drop does), no end is noted (the
+//! suspended order keeps its place and its removal rule is not applied), and
+//! the first order is started as a fresh candidate in the same pass. A
+//! suspended order is thus restarted from scratch when it is first again, its
+//! subtree planning from where the car is and reading the magnet and its
+//! cargo anew (a cargo that is gone is `Removed` and the order fails). A
+//! cleared order is not interrupted (`order_interrupted` is not set): the
+//! map's `AIClearOrders` is as above. Not handled: an order that is
+//! displaced while a branch before this one in the tree (the support AI's
+//! attack) holds the car; that branch's state replaced this node's already,
+//! and the order starts afresh when the node is next entered.
 //!
 //! Not ported: when a new order is first by that thinking pass (cleared and
 //! given anew within a quarter second), C# ran the new order's tree as if
@@ -109,15 +133,25 @@ where
         _: (),
         entry: Entry<'_>,
     ) -> NodeResult<Orders> {
-        let (order, fresh) = match state.order {
-            Some(order) => {
-                // A thinking pass asks the queue first (`GetCurrentNode`); a
-                // step that only ticks asks the tree alone (`Context.Run()`).
-                if entry.mode() == EntryMode::Evaluate && !is_first(&bb.order_queue, &order) {
-                    return NodeResult::Failure;
-                }
-                (order, false)
+        // A thinking pass asks the queue first (`GetCurrentNode`); a step that
+        // only ticks asks the tree alone (`Context.Run()`).
+        if let Some(order) = state.order
+            && entry.mode() == EntryMode::Evaluate
+            && !is_first(&bb.order_queue, &order)
+        {
+            if !bb.order_interrupted {
+                return NodeResult::Failure;
             }
+            // Another order was put before it (suspended) or took its place
+            // (superseded): drop the whole subtree, its states and all, and
+            // go on to the first order in this same pass.
+            if order.kind.holds_gadget() {
+                bb.release_gadget();
+            }
+            *state = OrderState::default();
+        }
+        let (order, fresh) = match state.order {
+            Some(order) => (order, false),
             None => {
                 let Some(order) = bb.order_queue.peek().copied() else {
                     return NodeResult::Failure;

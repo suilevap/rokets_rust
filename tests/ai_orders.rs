@@ -10,7 +10,7 @@ use tilerider::ai::trees::order_executor_ai;
 use tilerider::actions::ActionsPlugin;
 use tilerider::ai::order_queue::OrdersPlugin;
 use tilerider::ai::{
-    AiBlackboard, Body, ClearOrders, GiveOrder, Navigation, OrderCommand, OrderEnded, OrderId, OrderIds, OrderKind, OrderOutcome, OrderQueue,
+    AiBlackboard, Body, ClearOrders, GiveOrder, Navigation, OrderCommand, OrderEnded, OrderId, OrderIds, OrderKind, OrderMode, OrderOutcome, OrderQueue,
     OrderSource, Orders, is_live, set_control, tick_mode,
 };
 use tilerider::content::actions::defs::OrderType;
@@ -287,7 +287,7 @@ fn step(app: &mut App) {
 fn give(app: &mut App, car: Entity, removal: OrderType) -> OrderId {
     let id = app.world_mut().resource_mut::<OrderIds>().allocate();
     let order = OrderKind::Move { to: Vec2::new(1.0, 2.0) };
-    let command = GiveOrder { car, order, removal, source: OrderSource::Llm, id };
+    let command = GiveOrder { car, order, removal, source: OrderSource::Llm, id, mode: OrderMode::Queue };
     app.world_mut().write_message(OrderCommand::from(command));
     id
 }
