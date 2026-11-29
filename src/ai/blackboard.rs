@@ -62,8 +62,11 @@
 //! `LeaderSeeTarget` (the leader, alive, has no wall between it and the
 //! target) is looked at with the target, against the floor plan.
 //!
-//! The orders a map gives the car (`Orders`, `OrdersManager`) are its
-//! [`OrderQueue`](super::order_queue::OrderQueue); the one being carried
+//! The orders the car is given (`Orders`, `OrdersManager`) are its
+//! [`OrderQueue`](super::order_queue::OrderQueue), a component of the car of
+//! which the blackboard holds the copy the tree reads and ends orders on
+//! ([`AiBlackboard::end_order`]; `ai::order_queue` keeps the two the same);
+//! the one being carried
 //! out is [`executing`](AiBlackboard::executing), where the trees built
 //! for an order read its cargo, button and points (C# built each tree around
 //! them). The cargo, the button and what the magnet tows are the
@@ -95,7 +98,7 @@ use rand::{Rng, SeedableRng};
 use flatbt_bevy::Tick;
 
 use super::navigation::Navigation;
-use super::order_queue::{Order, OrderKind, OrderQueue};
+use super::order_queue::{Order, OrderId, OrderKind, OrderQueue};
 use crate::map::nav::{Blocker, NavPath};
 use crate::map::terrain::Terrain;
 use crate::weapon::model::{FireRange, closer_by_chebyshev, due};
@@ -365,9 +368,14 @@ pub struct AiBlackboard {
     pub blocker: Option<Blocker>,
     /// `MapActionOnTirgger`: the map action `TriggerMapAction` runs.
     pub map_action_on_trigger: Option<String>,
-    /// `Orders`: what the map has ordered the car to do (`MoveOrder`, …),
-    /// carried out by `ExecuteOrders`.
+    /// `Orders`: what the car has been ordered to do (`MoveOrder`, …),
+    /// carried out by `ExecuteOrders`. A copy of the car's [`OrderQueue`]
+    /// component, made before the tick (`ai::order_queue`); the tree ends
+    /// orders on it with [`end_order`](Self::end_order).
     pub order_queue: OrderQueue,
+    /// The orders the tree ended since the component was told (id, and
+    /// whether the order was done), for `ai::order_queue` to replay.
+    order_ends: Vec<(OrderId, bool)>,
     /// The order `ExecuteOrders` is carrying out: the trees an order made
     /// read what it says here (C# built them around the order's values).
     pub executing: Option<Order>,
@@ -474,6 +482,7 @@ impl AiBlackboard {
             blocker: None,
             map_action_on_trigger: None,
             order_queue: OrderQueue::default(),
+            order_ends: Vec::new(),
             executing: None,
             magnet: None,
             things: Vec::new(),
@@ -757,6 +766,26 @@ impl AiBlackboard {
     pub fn remember_period_position(&self) {
         let pos = self.pos;
         self.watch.with(|w| w.previous = pos);
+    }
+
+    /// `EndOrder`: the first order has ended, `ok` or not. It is dropped from
+    /// the copy as its `OrderRemoveCondition` says ([`OrderQueue::end`]), and
+    /// noted for the car's own queue.
+    pub fn end_order(&mut self, ok: bool) {
+        if let Some(order) = self.order_queue.peek() {
+            self.order_ends.push((order.id, ok));
+        }
+        self.order_queue.end(ok);
+    }
+
+    /// Whether the tree has ended orders the car's queue is not told of yet.
+    pub fn has_order_ends(&self) -> bool {
+        !self.order_ends.is_empty()
+    }
+
+    /// The orders the tree ended since the last call, first to last.
+    pub fn take_order_ends(&mut self) -> Vec<(OrderId, bool)> {
+        std::mem::take(&mut self.order_ends)
     }
 
     /// The entities this car's orders and magnet are about, for the gather

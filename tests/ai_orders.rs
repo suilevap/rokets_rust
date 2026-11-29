@@ -4,9 +4,15 @@
 //! stick says, over a map's navigation graph.
 
 use bevy::math::Vec2;
+use bevy::prelude::{App, Entity, FixedUpdate, Messages};
 use flatbt_bevy::prelude::*;
 use tilerider::ai::trees::order_executor_ai;
-use tilerider::ai::{AiBlackboard, Body, Navigation, OrderKind, OrderQueue, Orders, is_live, tick_mode};
+use tilerider::actions::ActionsPlugin;
+use tilerider::ai::order_queue::OrdersPlugin;
+use tilerider::ai::{
+    AiBlackboard, Body, ClearOrders, GiveOrder, Navigation, OrderCommand, OrderEnded, OrderId, OrderIds, OrderKind, OrderOutcome, OrderQueue,
+    OrderSource, Orders, is_live, set_control, tick_mode,
+};
 use tilerider::content::actions::defs::OrderType;
 use tilerider::content::map::MapData;
 use tilerider::map::grid::MapGrid;
@@ -57,6 +63,7 @@ struct Car<B: TreeBuilder<AiBlackboard, Orders>> {
     pos: Vec2,
     stick: Vec2,
     grid: MapGrid,
+    ids: OrderIds,
 }
 
 impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Car<B> {
@@ -72,6 +79,7 @@ impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Car<B> {
             pos,
             stick: Vec2::ZERO,
             grid,
+            ids: OrderIds::default(),
         }
     }
 
@@ -80,7 +88,8 @@ impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Car<B> {
     }
 
     fn order(&mut self, to: Vec2, removal: OrderType) {
-        self.bb.order_queue.enqueue(OrderKind::Move { to }, removal);
+        let id = self.ids.allocate();
+        self.bb.order_queue.enqueue(id, OrderKind::Move { to }, removal, OrderSource::Map);
     }
 
     fn step(&mut self) -> Orders {
@@ -151,6 +160,7 @@ fn the_queue_drops_an_order_as_its_remove_condition_says() {
     queue.end(true);
     assert!(queue.is_empty());
     let to = OrderKind::Move { to: Vec2::ONE };
+    let mut ids = OrderIds::default();
     for (removal, ok, dropped) in [
         (OrderType::RemoveOnSuccess, false, false),
         (OrderType::RemoveOnSuccess, true, true),
@@ -160,12 +170,12 @@ fn the_queue_drops_an_order_as_its_remove_condition_says() {
         (OrderType::Infinite, true, false),
     ] {
         queue.clear();
-        queue.enqueue(to, removal);
-        queue.enqueue(to, OrderType::RemoveOnTry);
-        let first = queue.peek().unwrap().serial();
+        queue.enqueue(ids.allocate(), to, removal, OrderSource::Map);
+        queue.enqueue(ids.allocate(), to, OrderType::RemoveOnTry, OrderSource::Map);
+        let first = queue.peek().unwrap().id;
         queue.end(ok);
         assert_eq!(queue.len(), if dropped { 1 } else { 2 }, "{removal:?} ended ok={ok}");
-        assert_eq!(queue.peek().unwrap().serial() == first, !dropped, "only the first order is ended");
+        assert_eq!(queue.peek().unwrap().id == first, !dropped, "only the first order is ended");
     }
 }
 
@@ -256,4 +266,167 @@ fn a_cleared_order_drives_on_until_the_next_think_and_leaves_the_stick() {
     assert!(car.bb.path.is_some());
     car.run(0.5);
     assert!(car.act.is_none());
+}
+
+// The orders API: ids, `GiveOrder` / `ClearOrders`, the queue as a component
+// and `OrderEnded`, with no tree running (a tree's ending of an order is
+// told to the blackboard as `ExecuteOrders` does).
+
+fn api_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((ActionsPlugin, OrdersPlugin));
+    app
+}
+
+/// One fixed step: the messages sent are applied, the ends the blackboards
+/// noted are replayed.
+fn step(app: &mut App) {
+    app.world_mut().run_schedule(FixedUpdate);
+}
+
+fn give(app: &mut App, car: Entity, removal: OrderType) -> OrderId {
+    let id = app.world_mut().resource_mut::<OrderIds>().allocate();
+    let order = OrderKind::Move { to: Vec2::new(1.0, 2.0) };
+    let command = GiveOrder { car, order, removal, source: OrderSource::Llm, id };
+    app.world_mut().write_message(OrderCommand::from(command));
+    id
+}
+
+fn clear(app: &mut App, car: Entity) {
+    app.world_mut().write_message(OrderCommand::from(ClearOrders { car }));
+}
+
+/// The `OrderEnded` written since the last call.
+fn ended(app: &mut App) -> Vec<(Entity, OrderId, OrderOutcome)> {
+    app.world_mut().resource_mut::<Messages<OrderEnded>>().drain().map(|e| (e.car, e.id, e.outcome)).collect()
+}
+
+fn ids_of(app: &App, car: Entity) -> Vec<OrderId> {
+    app.world().entity(car).get::<OrderQueue>().map_or(vec![], |q| q.iter().map(|o| o.id).collect())
+}
+
+#[test]
+fn order_ids_are_unique_and_increasing_across_cars() {
+    let mut app = api_app();
+    let (a, b) = (app.world_mut().spawn_empty().id(), app.world_mut().spawn_empty().id());
+    let ids = [give(&mut app, a, OrderType::RemoveOnSuccess), give(&mut app, b, OrderType::RemoveOnSuccess), give(&mut app, a, OrderType::RemoveOnTry)];
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+    step(&mut app);
+    assert_eq!(ids_of(&app, a), [ids[0], ids[2]]);
+    assert_eq!(ids_of(&app, b), [ids[1]]);
+    let order = app.world().entity(a).get::<OrderQueue>().unwrap().peek().copied().unwrap();
+    assert_eq!((order.source, order.removal), (OrderSource::Llm, OrderType::RemoveOnSuccess));
+}
+
+#[test]
+fn an_order_to_a_car_with_no_tree_is_kept_until_a_tree_appears() {
+    let mut app = api_app();
+    let car = app.world_mut().spawn_empty().id();
+    let id = give(&mut app, car, OrderType::RemoveOnSuccess);
+    step(&mut app);
+    step(&mut app);
+    assert_eq!(ids_of(&app, car), [id]);
+    assert!(ended(&mut app).is_empty());
+    // The blackboard comes later and is given what was waiting.
+    app.world_mut().entity_mut(car).insert(AiBlackboard::new(1));
+    step(&mut app);
+    let bb = app.world().entity(car).get::<AiBlackboard>().unwrap();
+    assert_eq!(bb.order_queue.peek().map(|o| o.id), Some(id));
+    // An order given when the blackboard is there reaches it in the same step.
+    let second = give(&mut app, car, OrderType::RemoveOnTry);
+    step(&mut app);
+    let bb = app.world().entity(car).get::<AiBlackboard>().unwrap();
+    assert_eq!(bb.order_queue.iter().map(|o| o.id).collect::<Vec<_>>(), [id, second]);
+}
+
+#[test]
+fn the_removal_rules_decide_which_ends_are_told() {
+    let mut app = api_app();
+    let car = app.world_mut().spawn(AiBlackboard::new(1)).id();
+    let on_try = give(&mut app, car, OrderType::RemoveOnTry);
+    let on_success = give(&mut app, car, OrderType::RemoveOnSuccess);
+    let infinite = give(&mut app, car, OrderType::Infinite);
+    step(&mut app);
+    let end = |app: &mut App, ok: bool| {
+        app.world_mut().entity_mut(car).get_mut::<AiBlackboard>().unwrap().end_order(ok);
+        step(app);
+        ended(app)
+    };
+    // A `RemoveOnTry` order is dropped by a failed try, told `Failed`.
+    assert_eq!(end(&mut app, false), [(car, on_try, OrderOutcome::Failed)]);
+    // A `RemoveOnSuccess` order that fails stays, and nothing is told.
+    assert!(end(&mut app, false).is_empty());
+    assert_eq!(ids_of(&app, car), [on_success, infinite]);
+    assert_eq!(end(&mut app, true), [(car, on_success, OrderOutcome::Done)]);
+    // An infinite order is never dropped, whatever the try says.
+    assert!(end(&mut app, true).is_empty());
+    assert!(end(&mut app, false).is_empty());
+    assert_eq!(ids_of(&app, car), [infinite]);
+    // The component and the tree's copy agree throughout.
+    let bb = app.world().entity(car).get::<AiBlackboard>().unwrap();
+    assert_eq!(&bb.order_queue, app.world().entity(car).get::<OrderQueue>().unwrap());
+}
+
+#[test]
+fn a_remove_on_try_order_done_is_told_done() {
+    let mut app = api_app();
+    let car = app.world_mut().spawn(AiBlackboard::new(1)).id();
+    let id = give(&mut app, car, OrderType::RemoveOnTry);
+    step(&mut app);
+    app.world_mut().entity_mut(car).get_mut::<AiBlackboard>().unwrap().end_order(true);
+    step(&mut app);
+    assert_eq!(ended(&mut app), [(car, id, OrderOutcome::Done)]);
+    assert!(ids_of(&app, car).is_empty());
+}
+
+#[test]
+fn clear_orders_tells_cleared_for_each_and_keeps_the_order_of_a_later_give() {
+    let mut app = api_app();
+    let car = app.world_mut().spawn(AiBlackboard::new(1)).id();
+    let first = give(&mut app, car, OrderType::Infinite);
+    let second = give(&mut app, car, OrderType::RemoveOnSuccess);
+    step(&mut app);
+    // A clear and a give in one step are applied as they were sent.
+    clear(&mut app, car);
+    let third = give(&mut app, car, OrderType::RemoveOnTry);
+    step(&mut app);
+    assert_eq!(ended(&mut app), [(car, first, OrderOutcome::Cleared), (car, second, OrderOutcome::Cleared)]);
+    assert_eq!(ids_of(&app, car), [third]);
+    assert_eq!(app.world().entity(car).get::<AiBlackboard>().unwrap().order_queue.len(), 1);
+    // Given and cleared before the car had a queue.
+    let bare = app.world_mut().spawn_empty().id();
+    let lost = give(&mut app, bare, OrderType::RemoveOnTry);
+    clear(&mut app, bare);
+    step(&mut app);
+    assert_eq!(ended(&mut app), [(bare, lost, OrderOutcome::Cleared)]);
+    assert!(ids_of(&app, bare).is_empty());
+}
+
+#[test]
+fn orders_end_gone_with_a_car_that_despawns_or_is_not_there() {
+    let mut app = api_app();
+    let car = app.world_mut().spawn_empty().id();
+    let (a, b) = (give(&mut app, car, OrderType::Infinite), give(&mut app, car, OrderType::RemoveOnTry));
+    step(&mut app);
+    app.world_mut().despawn(car);
+    assert_eq!(ended(&mut app), [(car, a, OrderOutcome::Gone), (car, b, OrderOutcome::Gone)]);
+    let late = give(&mut app, car, OrderType::RemoveOnTry);
+    step(&mut app);
+    assert_eq!(ended(&mut app), [(car, late, OrderOutcome::Gone)]);
+}
+
+#[test]
+fn a_new_control_starts_with_no_orders() {
+    let mut app = api_app();
+    let car = app.world_mut().spawn(AiBlackboard::new(1)).id();
+    let id = give(&mut app, car, OrderType::Infinite);
+    step(&mut app);
+    {
+        let mut commands = app.world_mut().commands();
+        set_control(&mut commands.entity(car), "OrderExecutorFriend", 3);
+    }
+    app.world_mut().flush();
+    assert_eq!(ended(&mut app), [(car, id, OrderOutcome::Cleared)]);
+    assert!(app.world().entity(car).get::<OrderQueue>().is_none());
+    assert!(app.world().entity(car).get::<AiBlackboard>().unwrap().order_queue.is_empty());
 }
