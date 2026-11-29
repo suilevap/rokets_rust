@@ -5,11 +5,13 @@
 //! thing: the player's `PlayerCarControl` was never a behaviour-tree
 //! control). While the Smart scheme is on ([`crate::assist::sync_assist`])
 //! the `LocalPlayer` car has an [`AiBlackboard`], filled by the same gather
-//! as every AI car's, and the marker [`PlayerBrain`]. Nothing drives the car
-//! through the brain yet (it has no tree, so no [`Orders`]); the Smart
-//! scheme's jobs still write the intent ([`crate::assist`]). This is the
-//! ground for the next steps, where GoTo, the grab and the boost become
-//! orders and the blocks take the aim and the fire.
+//! as every AI car's, and the marker [`PlayerBrain`], and (step 5) a tree,
+//! [`trees::player_ai`](super::trees::player_ai): `ExecuteOrders` over the
+//! order trees, with no autonomy of its own. The player's `GoTo` is an order
+//! of its (`assist::goto`), carried out by the tree; the Smart scheme's other
+//! jobs (the grab and drop, the boost, aim and fire) still write the intent
+//! themselves ([`crate::assist`]) until they move over too. With no order the
+//! tree fails and writes nothing: the intent is the devices' and the assist's.
 //!
 //! # The marker
 //!
@@ -47,7 +49,7 @@
 //!   ([`masked`] with [`Channel::Movement`]; [`write_orders`]), the stick the
 //!   car's tree clears at the end of an action included;
 //! - the player's orders that drive end with
-//!   [`OrderOutcome::Cancelled`] ([`masks_movement`], [`cancel_on_manual`]);
+//!   [`OrderOutcome::Cancelled`](super::OrderOutcome::Cancelled) ([`masks_movement`], [`cancel_on_manual`]);
 //! - aiming and firing go on.
 //!
 //! A device holding the gadget's button wins over the brain's gadget writes
@@ -55,22 +57,41 @@
 //! A car that is dead or [`Inactive`] is written nothing at all.
 //!
 //! The mask applies to the brain's writes only. What the assist writes
-//! (`assist_drive`, the jobs) is as it was; `GoTo` ends on a manual stick by
-//! itself ([`crate::assist::goto`]).
+//! (`assist_drive`, the jobs) is as it was. The player's orders that drive
+//! also end when the car is dead or nobody drives it ([`NoInput`]):
+//! `Cancelled` too, so a drive is not taken up again after a respawn.
 //!
-//! Not ported (nothing to port; the rule is new): the cancelled order does
-//! not stop what a block of the tree was doing; no tree runs for the player
-//! yet. When one does (step 5), a cancelled first order makes it think at
-//! once ([`AiBlackboard::interrupt_orders`]) and lets go of the magnet's
-//! button if the order held it, as a replaced order does.
+//! A cancelled first order makes the tree think at once
+//! ([`AiBlackboard::interrupt_orders`]), which drops the order's subtree, and
+//! lets go of the magnet's button if the order held it, as a replaced order
+//! does ([`order_queue::cancel_orders`](super::order_queue), shared with
+//! `CancelOrders`). Not ported (nothing to port; the rule is new): the
+//! cancelled order does not stop what a block of the tree was doing, but the
+//! block is dropped and the next write is the hand's.
+//!
+//! # The stick between steps
+//!
+//! The devices (`PreUpdate`) write the stick afresh every frame, the assist
+//! writes after them, and the tree runs in `FixedUpdate`, after both, for as
+//! many steps as the frame holds (none, or several). An AI car's stick stays
+//! as its last step left it; the player's would be zero in the frames the
+//! devices wrote last. [`hold_brain_stick`] (the assist chain, after
+//! [`note_manual_input`], so the hand is told from the brain first) puts the
+//! stick the brain drove with ([`PlayerView::held`], noted by
+//! [`carry_out_player`]) back unless a hand is on the stick, so the `Update`
+//! systems that read it and the next step's gather (`MoveBase`'s stuck check
+//! reads the car's own stick) see what an AI car's would. Written afresh by
+//! every step the order drives; once nothing drives, [`carry_out_player`]
+//! lets the held stick go.
 
 use bevy::prelude::*;
 use flatbt_bevy::prelude::BehaviorSystems;
 
-use super::{AiBlackboard, OrderEnded, OrderKind, OrderOutcome, OrderQueue, OrderResumed, OrderSource, OrderSystems, Orders};
+use super::order_queue::cancel_orders;
+use super::{AiBlackboard, Order, OrderEnded, OrderKind, OrderQueue, OrderResumed, OrderSource, OrderSystems, Orders};
 use crate::actions::Inactive;
 use crate::assist::Assist;
-use crate::controls::{IntentSystems, PlayerIntent};
+use crate::controls::{IntentSystems, NoInput, PlayerIntent};
 use crate::explosion::Health;
 use crate::gadget::GadgetSystems;
 use crate::weapon::PlayerEnergy;
@@ -133,6 +154,10 @@ pub struct PlayerView {
     pub soft: Option<Entity>,
     /// The energy store; `None` with no gun or accelerator to pay for.
     pub energy: Option<EnergyView>,
+    /// The stick the brain drove the car with in the last fixed step (zero
+    /// when it wrote none): [`hold_brain_stick`] puts it back in the
+    /// frames the devices have zeroed it.
+    pub held: Vec2,
 }
 
 /// What the store says ([`PlayerEnergy`]).
@@ -216,6 +241,7 @@ pub fn gather_player(mut cars: Query<(&mut AiBlackboard, Option<&Assist>, Option
             lock: assist.and_then(|a| a.lock),
             soft: assist.and_then(|a| a.soft),
             energy: energy.map(|e| EnergyView { level: e.0.current, overloaded: e.0.overloaded }),
+            held: brain.player.held,
         };
         if brain.player != view {
             brain.bypass_change_detection().player = view;
@@ -224,59 +250,40 @@ pub fn gather_player(mut cars: Query<(&mut AiBlackboard, Option<&Assist>, Option
 }
 
 /// While a hand is on the stick the player's orders that drive end
-/// [`OrderOutcome::Cancelled`] (`masks_movement`): those the player gave,
-/// whichever place they have in the queue. The map's orders to the car are
-/// left (they are masked in the write like everything else). When the order
-/// that was first goes, the tree is told to think at once, and a cargo
-/// order lets go of the magnet's button; an order that was suspended and is
-/// first now is resumed.
+/// `Cancelled` (`masks_movement`), and so do they when the car
+/// is dead or nobody drives it ([`NoInput`]): those the player gave, whichever
+/// place they have in the queue. The map's orders to the car are left (they
+/// are masked in the write like everything else). When the order that was
+/// first goes, the tree is told to think at once, and a cargo order lets go
+/// of the magnet's button; an order that was suspended and is first now is
+/// resumed ([`cancel_orders`]).
 #[allow(clippy::type_complexity)]
 pub fn cancel_on_manual(
-    mut cars: Query<(Entity, &mut OrderQueue, &mut AiBlackboard), With<PlayerBrain>>,
+    mut cars: Query<(Entity, &mut OrderQueue, &mut AiBlackboard, &Health, Has<NoInput>), With<PlayerBrain>>,
     mut ended: MessageWriter<OrderEnded>,
     mut resumed: MessageWriter<OrderResumed>,
 ) {
-    for (car, mut queue, mut brain) in &mut cars {
+    for (car, mut queue, mut brain, health, off) in &mut cars {
         let stick = brain.player.manual.stick;
-        if !stick {
+        let undriven = health.hp <= 0 || off;
+        if !stick && !undriven {
             continue;
         }
-        let doomed: Vec<_> = queue
-            .iter()
-            .enumerate()
-            .filter(|(_, o)| o.source == OrderSource::Player && masks_movement(stick, o.kind))
-            .map(|(at, o)| (at, o.id, o.kind))
-            .collect();
-        if doomed.is_empty() {
+        let doomed = |o: &Order| o.source == OrderSource::Player && (masks_movement(stick, o.kind) || (undriven && o.kind.drives()));
+        if !queue.iter().any(&doomed) {
             continue;
         }
         let brain = brain.bypass_change_detection();
-        for (at, id, kind) in doomed {
-            if queue.cancel(id).is_none() {
-                continue;
-            }
-            debug!("orders: {car:?} cancelled {id:?} by the stick");
-            ended.write(OrderEnded { car, id, outcome: OrderOutcome::Cancelled });
-            if at == 0 {
-                brain.interrupt_orders();
-                if kind.holds_gadget() {
-                    brain.release_gadget();
-                }
-            }
-        }
-        if queue.peek().is_some_and(|first| queue.is_suspended(first.id))
-            && let Some(id) = queue.take_resumed()
-        {
-            resumed.write(OrderResumed { car, id });
-        }
+        cancel_orders(car, &mut queue, Some(&mut *brain), doomed, &mut ended, &mut resumed);
         brain.order_queue = queue.clone();
     }
 }
 
 /// `ai::carry_out`, for the player's car: what its brain wrote ([`Orders`],
 /// the blackboard's flags) goes into the intent through [`write_orders`].
-/// With no tree there are no orders and nothing is written: the intent is the
-/// devices' and the assist's.
+/// With no order the tree has no orders and nothing is written: the intent is
+/// the devices' and the assist's. What it drove the stick with is kept for
+/// [`hold_brain_stick`].
 #[allow(clippy::type_complexity)]
 pub fn carry_out_player(mut cars: Query<(&mut PlayerIntent, Option<&Orders>, &Health, Has<Inactive>, &mut AiBlackboard), With<PlayerBrain>>) {
     for (mut intent, orders, health, inactive, mut brain) in &mut cars {
@@ -285,6 +292,18 @@ pub fn carry_out_player(mut cars: Query<(&mut PlayerIntent, Option<&Orders>, &He
         // The flags are the brain's for this step whatever happens to them.
         let pulled = brain.take_trigger();
         let stick_cleared = brain.take_stick_cleared();
+        let drives = orders.is_some_and(|o| o.move_dir.is_some()) && !masked(brain.player.manual, Channel::Movement);
+        let held = if live && drives { orders.and_then(|o| o.move_dir).unwrap_or(Vec2::ZERO) } else { Vec2::ZERO };
+        let was = brain.player.held;
+        if was != held {
+            brain.player.held = held;
+        }
+        // The stick put back for the brain ([`hold_brain_stick`]) is let go
+        // once it drives no more (its order ended, was cancelled, the car
+        // died), not left for the frame: not a hand's, which is another stick.
+        if was != Vec2::ZERO && held == Vec2::ZERO && intent.move_dir == was {
+            intent.move_dir = Vec2::ZERO;
+        }
         if !live {
             continue;
         }
@@ -295,6 +314,24 @@ pub fn carry_out_player(mut cars: Query<(&mut PlayerIntent, Option<&Orders>, &He
         // Not through `DerefMut` unless something changed.
         if written != *intent {
             *intent = written;
+        }
+    }
+}
+
+/// In the assist's chain, right after [`note_manual_input`]: the devices write
+/// the stick afresh each frame (zero with no hand on it), and the brain
+/// writes it in the fixed step, which a frame may not run and which comes
+/// after the frame's `Update` systems that read it (the engine's sound, the
+/// speed trail). So with no hand on the stick the stick the brain drove with
+/// is put back, as an AI car's stays between its steps; and the next step's
+/// gather sees it as the car's own stick (`MoveBase`'s stuck check reads it).
+/// The brain writes it again every step it drives, so it holds only until the
+/// next one; with no order it is zero.
+pub fn hold_brain_stick(mut cars: Query<(&mut PlayerIntent, &AiBlackboard), With<PlayerBrain>>) {
+    for (mut intent, brain) in &mut cars {
+        let view = brain.player;
+        if view.held != Vec2::ZERO && !view.manual.stick && intent.move_dir != view.held {
+            intent.move_dir = view.held;
         }
     }
 }

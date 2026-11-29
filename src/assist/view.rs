@@ -9,7 +9,7 @@
 //! to grab or at the point to drop it (fainter while it waits for the car to
 //! come in reach); the same ring closes on the player's own car while a
 //! boost holds the accelerator's button. A drive to a point (`goto`) has a
-//! blue ring at its destination; a point that was refused (no way there) gets
+//! blue ring at its destination (while the player has a `Move` order); a point that was refused (no way there) gets
 //! a red one for a moment.
 
 use bevy::prelude::*;
@@ -17,6 +17,7 @@ use avian2d::prelude::{Collider, Position};
 
 use super::Assist;
 use super::magnet::{Job, Phase};
+use crate::ai::OrderQueue;
 use crate::car::CarRadius;
 use crate::controls::LocalPlayer;
 use crate::game::{GameState, LoadedMap, MapEntity};
@@ -195,10 +196,11 @@ fn show_cargo_marker(
 }
 
 /// Where a drive is shown: the point, the colour and the opacity (a refused
-/// point fades out over its time).
-fn goto_ring(assist: &Assist) -> Option<(Vec2, [f32; 3], f32)> {
-    if let Some(going) = &assist.goto {
-        return Some((going.target, GOTO_COLOR, GOTO_ALPHA));
+/// point fades out over its time). Blue while the player has a `Move` order
+/// ([`super::goto::going_to`]), red for a refusal.
+fn goto_ring(assist: &Assist, orders: Option<&OrderQueue>) -> Option<(Vec2, [f32; 3], f32)> {
+    if let Some(at) = orders.and_then(super::goto::going_to) {
+        return Some((at, GOTO_COLOR, GOTO_ALPHA));
     }
     let (at, left) = assist.refused?;
     Some((at, REFUSED_COLOR, GOTO_ALPHA * (left / super::goto::REFUSED_SECS).clamp(0.0, 1.0)))
@@ -211,10 +213,10 @@ fn show_goto_marker(
     map: Res<LoadedMap>,
     quad: Res<UnitQuad>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    players: Query<&Assist, With<LocalPlayer>>,
+    players: Query<(&Assist, Option<&OrderQueue>), With<LocalPlayer>>,
     mut markers: Query<(&mut Transform, &mut Visibility, &mut SpriteTint), With<GoToMarker>>,
 ) {
-    let ring = players.iter().find_map(goto_ring);
+    let ring = players.iter().find_map(|(assist, orders)| goto_ring(assist, orders));
     let Some((mut transform, mut visibility, mut tint)) = markers.iter_mut().next() else {
         if ring.is_some()
             && let Some(info) = map.sprites.get(RING)

@@ -64,9 +64,10 @@
 //!   `Cleared` (by [`ClearOrders`], or by `SetControl`, which starts the new
 //!   control with none), `Gone` (the car despawned with the order queued,
 //!   or was not there when it was given), `Superseded` (dropped by a later
-//!   [`OrderMode::Replace`] of the same source) and `Cancelled` (the player
-//!   took the stick: their orders that drive end, see
-//!   [`player`](super::player)). Still to come: `TimedOut`.
+//!   [`OrderMode::Replace`] of the same source), `Cancelled` (the player
+//!   took the stick, the car died, or the source withdrew its orders with
+//!   [`CancelOrders`]: see [`player`](super::player)) and `TimedOut` (the
+//!   player's `Move` ran out of its 30 s).
 //!
 //! # Priorities and preemption
 //!
@@ -189,7 +190,7 @@ use crate::content::actions::defs::{AIClearOrders, GrabCargoOrder, MoveCargoOrde
 use crate::content::xna::XVec2;
 use crate::game::LoadedMap;
 
-use super::blackboard::AiBlackboard;
+use super::blackboard::{AiBlackboard, OrderEnd};
 use super::player::PlayerBrain;
 
 /// Names an order for the whole game: unique, and increasing in the order
@@ -485,12 +486,29 @@ pub struct ClearOrders {
     pub car: Entity,
 }
 
+/// Every order of `source` that `car` still holds is withdrawn (each ends
+/// [`OrderOutcome::Cancelled`]); the other sources' orders stay. The tree
+/// drops what it was doing for them and thinks at once, and an order that
+/// was suspended and is first now resumes. The player's `CancelGoTo` is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CancelOrders {
+    pub car: Entity,
+    pub source: OrderSource,
+}
+
 /// The message orders are sent by: one stream so that what a sender wrote in
 /// order is applied in order.
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub enum OrderCommand {
     Give(GiveOrder),
     Clear(ClearOrders),
+    Cancel(CancelOrders),
+}
+
+impl From<CancelOrders> for OrderCommand {
+    fn from(cancel: CancelOrders) -> Self {
+        OrderCommand::Cancel(cancel)
+    }
 }
 
 impl From<GiveOrder> for OrderCommand {
@@ -518,9 +536,15 @@ pub enum OrderOutcome {
     Gone,
     /// Dropped by a later [`OrderMode::Replace`] of the same source.
     Superseded,
-    /// The player steered by hand: an order of theirs that drives (see
-    /// [`OrderKind::drives`]) ended with it (`ai::player`).
+    /// Withdrawn by its source ([`CancelOrders`]), or the player steered by
+    /// hand: an order of theirs that drives (see [`OrderKind::drives`]) ended
+    /// with it (`ai::player`), as it does when the car dies or nobody drives
+    /// it any more.
     Cancelled,
+    /// The order's own time limit ran out (the player's `Move` gives up
+    /// after 30 s: [`GoToPoint`](super::nodes::GoToPoint)). It ends as a
+    /// failed try does: dropped by `RemoveOnTry`, kept by the other rules.
+    TimedOut,
 }
 
 /// The answer to a [`GiveOrder`]: order `id` of `car` has left its queue,
@@ -573,6 +597,11 @@ impl OrderGiver<'_> {
     /// Has every order of `car` forgotten.
     pub fn clear(&mut self, car: Entity) {
         self.commands.write(ClearOrders { car }.into());
+    }
+
+    /// Has the orders `source` gave `car` withdrawn ([`CancelOrders`]).
+    pub fn cancel(&mut self, car: Entity, source: OrderSource) {
+        self.commands.write(CancelOrders { car, source }.into());
     }
 }
 
@@ -653,6 +682,48 @@ fn told_of_give(car: Entity, id: OrderId, given: &Given, ended: &mut MessageWrit
     }
 }
 
+/// Takes the orders `doomed` picks off `queue`, each ended
+/// [`OrderOutcome::Cancelled`] whatever its removal rule says. If the first
+/// went, the tree (`brain`) is told to think at once and a cargo order lets
+/// go of the magnet's button, as for a replaced order; an order that was
+/// suspended and is first now is [`OrderResumed`]. Says whether any went.
+/// Shared by [`CancelOrders`] and the player's manual stick
+/// (`ai::player::cancel_on_manual`).
+pub(super) fn cancel_orders(
+    car: Entity,
+    queue: &mut OrderQueue,
+    brain: Option<&mut AiBlackboard>,
+    doomed: impl Fn(&Order) -> bool,
+    ended: &mut MessageWriter<OrderEnded>,
+    resumed: &mut MessageWriter<OrderResumed>,
+) -> bool {
+    let first = queue.peek().map(|o| o.id);
+    let gone: Vec<Order> = queue.iter().filter(|o| doomed(o)).copied().collect();
+    if gone.is_empty() {
+        return false;
+    }
+    for order in &gone {
+        if queue.cancel(order.id).is_some() {
+            debug!("orders: {car:?} cancelled {:?}", order.id);
+            ended.write(OrderEnded { car, id: order.id, outcome: OrderOutcome::Cancelled });
+        }
+    }
+    if let Some(first) = gone.iter().find(|o| Some(o.id) == first)
+        && let Some(brain) = brain
+    {
+        brain.interrupt_orders();
+        if first.kind.holds_gadget() {
+            brain.release_gadget();
+        }
+    }
+    if queue.peek().is_some_and(|first| queue.is_suspended(first.id))
+        && let Some(id) = queue.take_resumed()
+    {
+        resumed.write(OrderResumed { car, id });
+    }
+    true
+}
+
 /// Applies what was sent since the last step to the cars' queues, and gives
 /// each blackboard the copy of its queue the tree reads. An order that
 /// displaces the first one (or a `Replace`) also tells the blackboard to
@@ -663,6 +734,7 @@ fn apply_orders(
     mut incoming: MessageReader<OrderCommand>,
     mut ended: MessageWriter<OrderEnded>,
     mut suspended: MessageWriter<OrderSuspended>,
+    mut resumed: MessageWriter<OrderResumed>,
     mut cars: Query<(Option<&mut OrderQueue>, Option<&mut AiBlackboard>), Or<(With<OrderQueue>, With<AiBlackboard>)>>,
     mut commands: Commands,
     mut fresh: Local<HashMap<Entity, OrderQueue>>,
@@ -701,6 +773,15 @@ fn apply_orders(
                     ended.write_batch(cleared(car, queue.clear()));
                 }
             }
+            OrderCommand::Cancel(CancelOrders { car, source }) => {
+                if let Ok((Some(mut queue), mut brain)) = cars.get_mut(car) {
+                    let brain = brain.as_mut().map(|b| b.bypass_change_detection());
+                    cancel_orders(car, &mut queue, brain, |o| o.source == source, &mut ended, &mut resumed);
+                }
+                if let Some(queue) = fresh.get_mut(&car) {
+                    cancel_orders(car, queue, None, |o| o.source == source, &mut ended, &mut resumed);
+                }
+            }
         }
     }
     for (car, queue) in fresh.drain() {
@@ -733,9 +814,13 @@ fn finish_orders(
         if !blackboard.has_order_ends() {
             continue;
         }
-        for (id, ok) in blackboard.bypass_change_detection().take_order_ends() {
-            if let Some(order) = queue.end_order(id, ok) {
-                let outcome = if ok { OrderOutcome::Done } else { OrderOutcome::Failed };
+        for (id, end) in blackboard.bypass_change_detection().take_order_ends() {
+            if let Some(order) = queue.end_order(id, end.ok()) {
+                let outcome = match end {
+                    OrderEnd::Done => OrderOutcome::Done,
+                    OrderEnd::Failed => OrderOutcome::Failed,
+                    OrderEnd::TimedOut => OrderOutcome::TimedOut,
+                };
                 debug!("orders: {car:?} ended {:?} {outcome:?}", order.id);
                 ended.write(OrderEnded { car, id: order.id, outcome });
             }

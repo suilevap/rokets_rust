@@ -665,5 +665,8 @@ fn a_double_tap_while_towing_is_a_drop_twice_and_never_a_drive() {
     let point = Vec2::new(0.0, 5.0);
     assert_eq!(tap(&mut app, point), [PlayerCommand::DropAt(point)]);
     assert_eq!(tap(&mut app, point), [PlayerCommand::DropAt(point)], "the second tap, a frame later: no GoTo");
-    assert!(app.world().get::<Assist>(car).unwrap().goto.is_none());
+    assert!(
+        app.world().get::<tilerider::ai::OrderQueue>(car).is_none_or(|q| tilerider::assist::goto::going_to(q).is_none()),
+        "no drive was ordered"
+    );
 }

@@ -62,6 +62,8 @@ struct Car<B: TreeBuilder<AiBlackboard, Orders>> {
     act: Option<Orders>,
     pos: Vec2,
     stick: Vec2,
+    /// How fast a full stick drives it, units a second.
+    speed: f32,
     grid: MapGrid,
     ids: OrderIds,
 }
@@ -78,6 +80,7 @@ impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Car<B> {
             act: None,
             pos,
             stick: Vec2::ZERO,
+            speed: SPEED,
             grid,
             ids: OrderIds::default(),
         }
@@ -100,7 +103,7 @@ impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Car<B> {
             heading: 0.0,
             team: 0,
             gun: None,
-            velocity: self.stick * SPEED,
+            velocity: self.stick * self.speed,
             radius: 1.0,
             can_move: true,
             stick: self.stick,
@@ -118,7 +121,7 @@ impl<B: TreeBuilder<AiBlackboard, Orders> + Copy> Car<B> {
             None if cleared => self.stick = Vec2::ZERO,
             None => {}
         }
-        let step = self.stick * SPEED * DT;
+        let step = self.stick * self.speed * DT;
         let solid = |p: Vec2| self.grid.is_wall(p.x.floor() as i32, (-p.y).floor() as i32);
         for axis in [Vec2::X, Vec2::Y] {
             let to = self.pos + step * axis;
@@ -211,6 +214,22 @@ fn it_goes_to_each_point_in_turn_and_drops_each_order_when_there() {
     assert!(car.act.is_none());
     assert_eq!(car.stick, Vec2::ZERO);
     assert_eq!(car.pos, there);
+}
+
+#[test]
+fn a_map_move_order_has_no_time_limit() {
+    // The player's `Move` gives up after `TIMEOUT_SECS` (`GoToPoint`); the
+    // map's `MoveOrder` is `MoveToPoint` as it was and never does.
+    let mut car = Car::new(order_executor_ai, at(1.0, 1.0));
+    // A slow car: the way is 11 units (it stops within 2 of the point), 36 s.
+    car.speed = 0.3;
+    car.order(at(4.0, 4.0), OrderType::RemoveOnTry);
+    let limit = tilerider::ai::nodes::TIMEOUT_SECS;
+    car.run(limit + 1.0);
+    assert_eq!(car.bb.order_queue.len(), 1, "still on its way: {}", car.path());
+    assert!(car.act.is_some() && car.stick != Vec2::ZERO);
+    assert!(car.pos.distance(at(4.0, 4.0)) > 2.0, "not there yet");
+    assert!(car.run_until_left(0, 20.0).is_some(), "and it gets there");
 }
 
 #[test]

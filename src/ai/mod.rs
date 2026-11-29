@@ -19,8 +19,8 @@
 //! | [`blackboard`] | [`AiBlackboard`]: what the trees read and write | `AiBlackboard` |
 //! | [`nodes`] | the shared nodes: `timer` (`ThinkTimer`), `while_target_alive`, `All`, `Optional`, `FindNearestEnemy`, `FireToTarget`, `MoveBase`, `MoveToPoint`, `FollowBy`, … | `BTLib`, `BTActions/*` |
 //! | [`trees`] | the trees put together from them: `TurretAi`, `ChaserAi`, `FollowPathAi`, `AttackerAiVer2`, `ZombieFlocking`, `HammerAi`, … and their subtrees | `BTActionFactory` |
-//! | [`player`] | the player's car in the brain while the Smart scheme is on: [`PlayerBrain`], its blackboard's [`PlayerView`], the manual-stick mask ([`player::masks_movement`], [`player::write_orders`]) and `OrderOutcome::Cancelled`; no tree, nothing drives the car through it yet | (new) |
-//! | [`order_queue`] | the Orders API: [`GiveOrder`] (with an [`OrderMode`], priorities by [`OrderSource`], preemption: [`OrderSuspended`], [`OrderResumed`]), [`ClearOrders`], [`OrderEnded`], the [`OrderQueue`] component, the map's order actions (`MoveOrder`, `AIClearOrders`) | `OrdersManager`, `ActionRunner.MoveOrderRun`, `AIClearOrdersRun` |
+//! | [`player`] | the player's car in the brain while the Smart scheme is on: [`PlayerBrain`], its blackboard's [`PlayerView`], the manual-stick mask ([`player::masks_movement`], [`player::write_orders`]) and `OrderOutcome::Cancelled`; its tree ([`trees::player_ai`]: `ExecuteOrders`, no autonomy) carries out the player's orders, the Smart scheme's `GoTo` first ([`nodes::GoToPoint`]), and [`player::carry_out_player`] writes them into the intent | (new) |
+//! | [`order_queue`] | the Orders API: [`GiveOrder`] (with an [`OrderMode`], priorities by [`OrderSource`], preemption: [`OrderSuspended`], [`OrderResumed`]), [`ClearOrders`], [`CancelOrders`] (one source's orders withdrawn), [`OrderEnded`], the [`OrderQueue`] component, the map's order actions (`MoveOrder`, `AIClearOrders`) | `OrdersManager`, `ActionRunner.MoveOrderRun`, `AIClearOrdersRun` |
 //! | [`navigation`] | [`Navigation`]: the map's navigation graph ([`crate::map::nav`]) as a resource, `SetPath`, `--nav` | `MapManager._navigation`, `ActionRunner.SetPathRun` |
 //! | [`fire_blocks`] | the shared blocks for acquiring a target, aiming and firing, over plain data, with a [`fire_blocks::FirePolicy`] for what differs between the enemies and the Smart player (`FireToTarget`'s aim and trigger, `FindNearestEnemy`'s nearest pick, the assist's lead, reach, pointing, pulses, energy pause, blast safety) | (new; `FireToTarget`, `TargetInFireRange`) |
 //! | [`fire`] | `AlwaysShoot`, `ShootPattern`: plain controls, not trees | `AiSimpleControl`, `PeriodicFireControl` |
@@ -204,10 +204,10 @@ use crate::gadget::{GadgetSystems, Magnet};
 use crate::game::{GameState, LoadedMap, MapId};
 use crate::weapon::Weapon;
 pub use fire::{AlwaysShoot, ShootPattern};
-pub use blackboard::{AiBlackboard, Alert, Body, Effect, Foe, Gun, MagnetState, Mate, Mind, Thing};
+pub use blackboard::{AiBlackboard, Alert, Body, Effect, Foe, Gun, MagnetState, Mate, Mind, OrderEnd, Thing};
 pub use navigation::{Navigation, SharedTerrain};
 pub use order_queue::{
-    ClearOrders, GiveOrder, Given, Order, OrderCommand, OrderEnded, OrderGiver, OrderId, OrderIds, OrderKind, OrderMode, OrderOutcome, OrderQueue,
+    CancelOrders, ClearOrders, GiveOrder, Given, Order, OrderCommand, OrderEnded, OrderGiver, OrderId, OrderIds, OrderKind, OrderMode, OrderOutcome, OrderQueue,
     OrderResumed, OrderSource, OrderSuspended, OrderSystems,
 };
 pub use orders::{GadgetButton, Orders};
@@ -241,6 +241,7 @@ impl Plugin for AiPlugin {
         ))
         .add_plugins((
             BehaviorPlugin::for_tree(trees::order_executor_ai).in_schedule(FixedUpdate).tick_mode(tick_mode),
+            BehaviorPlugin::for_tree(trees::player_ai).in_schedule(FixedUpdate).tick_mode(tick_mode),
             BehaviorPlugin::for_tree(trees::support_ai).in_schedule(FixedUpdate).tick_mode(tick_mode),
             BehaviorPlugin::for_tree(trees::chaser_target_from_local_variable)
                 .in_schedule(FixedUpdate)
@@ -305,6 +306,7 @@ pub fn set_control(car: &mut EntityCommands, control: &str, seed: u64) {
         .stop_behavior(trees::simple_flocking)
         .stop_behavior(trees::hammer_ai)
         .stop_behavior(trees::order_executor_ai)
+        .stop_behavior(trees::player_ai)
         .stop_behavior(trees::support_ai);
     #[cfg(debug_assertions)]
     car.remove::<DebugBehavior>();
@@ -577,8 +579,10 @@ pub fn gather_blackboards(
         // `GetTargetFromVariables`: the car its own `Target` variable names.
         let named = id.and_then(|id| variables.get(crate::actions::variables::Owner::Item(id.0), TARGET_VARIABLE));
         blackboard.variable_target = named.and_then(|t| cars.iter().find(|c| c.9.is_some_and(|m| m.0 == t)).map(|c| c.0));
-        // The player's car has no tree to be running: it is thought over on
-        // the period like a car whose tree runs, not every step.
+        // The player's tree is a car's with orders and nothing else: while it
+        // has none it is thought over on the period like a car whose tree
+        // runs, not every step (that would cast sight lines to every enemy
+        // in range each step); a `Replace` forces a think at once.
         blackboard.gather(dt, running || players.contains(own), body, &foes, &blocked);
         blackboard.gun_ready = weapon.is_some_and(Weapon::can_shoot);
         if blackboard.watch_friends {

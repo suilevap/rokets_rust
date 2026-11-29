@@ -301,6 +301,24 @@ impl PathWatch {
     }
 }
 
+/// How the tree ended an order ([`AiBlackboard::end_order`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderEnd {
+    /// The car did it.
+    Done,
+    /// The try failed.
+    Failed,
+    /// The try failed for want of time ([`AiBlackboard::time_out`]).
+    TimedOut,
+}
+
+impl OrderEnd {
+    /// Whether the order was done: what its removal rule asks.
+    pub fn ok(self) -> bool {
+        self == OrderEnd::Done
+    }
+}
+
 /// `AiBlackboard`, one per AI car.
 #[derive(Component, Debug, Clone)]
 pub struct AiBlackboard {
@@ -378,9 +396,16 @@ pub struct AiBlackboard {
     /// component, made before the tick (`ai::order_queue`); the tree ends
     /// orders on it with [`end_order`](Self::end_order).
     pub order_queue: OrderQueue,
-    /// The orders the tree ended since the component was told (id, and
-    /// whether the order was done), for `ai::order_queue` to replay.
-    order_ends: Vec<(OrderId, bool)>,
+    /// The orders the tree ended since the component was told (id, and how),
+    /// for `ai::order_queue` to replay.
+    order_ends: Vec<(OrderId, OrderEnd)>,
+    /// The action ending the order gave up on its time limit
+    /// ([`time_out`](Self::time_out)): the next [`end_order`](Self::end_order)
+    /// is a time-out.
+    timed_out: bool,
+    /// The point the player's drive was refused for (no way there), until
+    /// the assist has shown it ([`refuse`](Self::refuse)).
+    refused: Option<Vec2>,
     /// The order `ExecuteOrders` is carrying out: the trees an order made
     /// read what it says here (C# built them around the order's values).
     pub executing: Option<Order>,
@@ -506,6 +531,8 @@ impl AiBlackboard {
             map_action_on_trigger: None,
             order_queue: OrderQueue::default(),
             order_ends: Vec::new(),
+            timed_out: false,
+            refused: None,
             executing: None,
             interrupt_pending: false,
             order_interrupted: false,
@@ -804,10 +831,34 @@ impl AiBlackboard {
     /// the copy as its `OrderRemoveCondition` says ([`OrderQueue::end`]), and
     /// noted for the car's own queue.
     pub fn end_order(&mut self, ok: bool) {
+        let timed_out = std::mem::take(&mut self.timed_out) && !ok;
         if let Some(order) = self.order_queue.peek() {
-            self.order_ends.push((order.id, ok));
+            let end = match (ok, timed_out) {
+                (true, _) => OrderEnd::Done,
+                (false, true) => OrderEnd::TimedOut,
+                (false, false) => OrderEnd::Failed,
+            };
+            self.order_ends.push((order.id, end));
         }
         self.order_queue.end(ok);
+    }
+
+    /// The action carrying out an order gave up on its time limit: the order
+    /// it ends next is told [`OrderOutcome::TimedOut`](super::OrderOutcome)
+    /// instead of `Failed`.
+    pub fn time_out(&mut self) {
+        self.timed_out = true;
+    }
+
+    /// The player's drive to `at` was refused: no way there. The assist shows
+    /// it ([`take_refused`](Self::take_refused)); the order ends `Failed`.
+    pub fn refuse(&mut self, at: Vec2) {
+        self.refused = Some(at);
+    }
+
+    /// The point a drive was refused for since the last call.
+    pub fn take_refused(&mut self) -> Option<Vec2> {
+        self.refused.take()
     }
 
     /// An order displaced the one being carried out, or replaced a source's
@@ -826,7 +877,7 @@ impl AiBlackboard {
     }
 
     /// The orders the tree ended since the last call, first to last.
-    pub fn take_order_ends(&mut self) -> Vec<(OrderId, bool)> {
+    pub fn take_order_ends(&mut self) -> Vec<(OrderId, OrderEnd)> {
         std::mem::take(&mut self.order_ends)
     }
 

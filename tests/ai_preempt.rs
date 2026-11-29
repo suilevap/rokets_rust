@@ -12,7 +12,7 @@ use tilerider::actions::ActionsPlugin;
 use tilerider::ai::order_queue::OrdersPlugin;
 use tilerider::ai::trees::order_executor_ai;
 use tilerider::ai::{
-    AiBlackboard, Body, GiveOrder, Navigation, OrderCommand, OrderEnded, OrderId, OrderIds, OrderKind, OrderMode, OrderOutcome, OrderQueue,
+    AiBlackboard, Body, CancelOrders, GiveOrder, Navigation, OrderCommand, OrderEnded, OrderId, OrderIds, OrderKind, OrderMode, OrderOutcome, OrderQueue,
     OrderResumed, OrderSource, OrderSuspended, OrderSystems, Orders, tick_mode,
 };
 use tilerider::content::actions::defs::OrderType;
@@ -403,4 +403,36 @@ fn the_preempted_orders_path_is_dropped_and_the_new_one_planned_from_where_the_c
     // The car turned: the way to a point back and down is not the way on.
     let stick = app.world().entity(car).get::<Point>().unwrap().stick;
     assert!(stick.x < 0.5, "turning back for the player's point: {stick}");
+}
+
+#[test]
+fn a_cancel_withdraws_one_sources_orders_each_cancelled_and_resumes_what_they_suspended() {
+    let (mut app, car) = world(at(1.0, 1.0));
+    let map = give(&mut app, car, mv(at(8.0, 4.0)), OrderType::RemoveOnSuccess, OrderSource::Map, OrderMode::Queue);
+    step(&mut app);
+    let (tap1, tap2) = (
+        give(&mut app, car, mv(at(1.0, 4.0)), OrderType::RemoveOnTry, OrderSource::Player, OrderMode::Queue),
+        give(&mut app, car, mv(at(2.0, 4.0)), OrderType::RemoveOnTry, OrderSource::Player, OrderMode::Queue),
+    );
+    step(&mut app);
+    assert_eq!(queued(&app, car), [tap1, tap2, map]);
+    assert_eq!(suspended(&mut app), [map]);
+    ended(&mut app);
+    // A cancel of a source with no orders tells nothing.
+    app.world_mut().write_message(OrderCommand::from(CancelOrders { car, source: OrderSource::Llm }));
+    step(&mut app);
+    assert!(ended(&mut app).is_empty() && resumed(&mut app).is_empty());
+    assert_eq!(queued(&app, car), [tap1, tap2, map]);
+
+    app.world_mut().write_message(OrderCommand::from(CancelOrders { car, source: OrderSource::Player }));
+    step(&mut app);
+    assert_eq!(ended(&mut app), [(tap1, OrderOutcome::Cancelled), (tap2, OrderOutcome::Cancelled)], "whatever their removal rule");
+    assert_eq!(resumed(&mut app), [map], "the order they had suspended goes on");
+    assert_eq!(queued(&app, car), [map]);
+    assert_eq!(bb(&app, car).order_queue.len(), 1, "the tree's copy agrees");
+    // The tree dropped what it was doing for the first and carries out the map's order.
+    for _ in 0..3 {
+        step(&mut app);
+    }
+    assert_eq!(executing(&app, car), Some(map));
 }
