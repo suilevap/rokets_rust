@@ -176,3 +176,83 @@ commands a finger does (`src/assist/mod.rs` has the design):
   following is the stick's job again.
 - **Testing aid**: `--goto X,Y` (`?goto=X,Y`) sends `GoTo` to that map cell a
   second into the play.
+
+## Choices made for damageable things (step 2 follow-up)
+
+User feedback: "you cannot choose an explosive box as an attack target, or
+any object at all; what can take damage, first of all what explodes, must be
+targetable."
+
+- **What is damageable** (`assist::HurtableThing`): a thing with `Health` or
+  an `Explosive` that has no `Team` (not a car), is no `Sensor` and is not an
+  `IgnoresWeapons` low box: the test the weapons use for what a bullet hits.
+  In the ported maps that is exactly one kind, the red `DamagableBox`
+  (`EntityType::DamagableBox`: an `Explosive` with a hit fuse, blast range 5,
+  damage 7, owner-less so it hurts everyone, the shooter too). Nothing but
+  cars has `Health`. Bombs are sensors that bullets fly through and are not
+  targets; `IgnoreWeaponBox` is shot over. A `DamagableBox` is not `Linkable`
+  today, so no map thing is both; the rules for "both" below are for what may
+  come (and are tested with such a thing).
+- **`LockTarget`** takes an enemy car or a damageable thing. The lock rules
+  (dead, despawned, farther than twice the gun's range) are the same; the aim
+  leads by `LinearVelocity` when the thing has one; the ring is sized by the
+  collider. Auto-fire at a locked thing needs range, sight and a pointing gun,
+  as for a car.
+- **Soft target stays enemy cars only**: boxes and explosives are never shot
+  unprompted (a puzzle may need them whole).
+- **Tap rules** (`resolve_taps`; the nearest within the pick radius wins):
+  - gun that can be aimed (anything but the Hammer and the Zombie), no
+    magnet: a damageable thing is `LockTarget`;
+  - magnet, no aimable gun (also Hammer/Zombie with a magnet): a `Linkable`
+    thing is `Grab`, as before; a thing that can only be shot is ground;
+  - both: a damageable thing that is not `Linkable` is locked; a `Linkable`
+    thing that cannot be damaged (a plain box) is grabbed; a thing that is
+    both is decided by `assist::context::choose`, below.
+- **Both damageable and grabbable, a car with gun and magnet**
+  (`assist/context.rs`, a pure function so the AI player can ask the same
+  question: own position and radius, the thing, whether no wall is between,
+  its blast range, the enemies):
+  1. within the magnet's reach (`handling::NEAR`, 7 units, in sight):
+     `Grab`;
+  2. farther, with at least one live enemy inside the blast (its range plus
+     the enemy's radius, not sheltered from the thing by a wall) while the car
+     is outside the safe distance (range + own radius + 1 unit): `LockTarget`;
+  3. otherwise unclear: a tap `Grab`s (a pending job, as ever); a **double
+     tap on the thing** (0.4 s, release to release) is the confirmation:
+     `CancelCargo` (the first tap's pending grab) then `LockTarget`. The rule
+     "a double tap on a thing is that tap twice" stays for everything else (a
+     box, an enemy, the own car).
+- **Safety, whatever the lock came from**: the assist never fires at an
+  explosive while the car is within its blast plus own radius plus 1 unit
+  (`context::holds_fire`; `Assist::too_close`); it resumes 0.5 units farther
+  out (a gap, so the trigger does not flicker). The aim stays on it, and the
+  lock ring dims while fire is held. Not covered: a chain through further red
+  boxes (their blasts set each other off), a blast reaching the car through
+  another box's blast, and the player's own manual fire.
+- **Open question**: with a magnet and a gun and an explosive that is
+  *far* and *ambiguous*, a tap grabs and a double tap shoots. If players find
+  the double tap hard to discover, a visible hint is the next step; if they
+  want a grab on a thing that has an enemy in its blast, a tap on a thing
+  that is already locked could mean grab. Not built.
+- **Testing aid**: `--lock-nearest` still locks the nearest enemy car only.
+
+## Choices made for auto-fire and energy
+
+The player's shots draw on `Energy` (`weapon/model.rs`: a store of 1 that
+refills 0.5 a second a second after the last spend; a pull without enough
+overloads it, clicks, and locks the gun until it is over half). A finger
+cannot watch the bar, so `assist::energy` does:
+
+- **Pause** auto-fire (locked or soft target alike) when the gun is
+  overloaded or the bar holds less than one shot (`Options::energy`, at most
+  the whole bar); nothing is pulled, so nothing clicks and nothing overloads.
+- **Resume** when the gun is not overloaded and the bar holds the resume
+  level: one shot for the pulse guns (Railgun, Rocket, Shotgun); for the
+  rest a burst (the bullets of a pull times their cost, between a quarter and
+  half the bar: half is the store's own cooldown level). While paused nothing is spent, so the bar only rises
+  and the two levels make a hysteresis: no flicker at the edge.
+- The aim stays on the target meanwhile; manual fire is untouched; a car with
+  no `PlayerEnergy` (an AI's gun) never pauses. This replaces the earlier
+  difference "no energy check before auto-firing".
+- Not done: the Hammer (works by itself); a Laser held through its own empty
+  bar stops by the same rule, it is not warned beforehand.

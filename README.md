@@ -75,7 +75,12 @@ enemy cars' magnets do, and a green ring shows the target (fainter while it
 waits for you to drive within about 7 units in sight; it gives up after 10 s).
 While a box is on the rope, tap the ground to drop it there (a green ring marks
 the point). A tap on an enemy always locks, even on a car the magnet could
-take; the stick keeps driving all the while. A double tap on bare ground (nothing on the rope) drives the car there along
+take; the stick keeps driving all the while. A gun also locks what can be
+shot (the red boxes); the car never fires at an explosive while it is itself in
+the blast (the ring dims), and auto-fire waits while the energy bar cannot pay
+for a shot. With gun and magnet a red box that could be both is grabbed within
+reach, shot when an enemy is in its blast and you are clear, and otherwise
+grabbed by a tap and shot by a double tap. A double tap on bare ground (nothing on the rope) drives the car there along
 the navigation path (a blue ring marks the point; any drive input of yours
 cancels it; a point with no way is refused with a red ring; the Options tab's
 "Tap to go" turns it off; `docs/plans/SMART_CONTROLS.md`). To try it on a desktop: a short left click is a tap

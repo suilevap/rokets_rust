@@ -104,7 +104,8 @@ pub fn tap_target(enemies: impl IntoIterator<Item = (Entity, Vec2)>, at: Vec2, r
 /// What a tap on the ground points at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
-    /// An enemy: lock it.
+    /// Something to lock: an enemy car, or a damageable thing when the car
+    /// has a gun to aim.
     Enemy(Entity),
     /// A thing the magnet could take.
     Thing(Entity),
