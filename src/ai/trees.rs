@@ -553,7 +553,7 @@ use super::nodes::{
     AimToTarget, DropByChainGadget, FireToTarget, GrabByChainGadget, PositionFn, execute_orders, executing_drop, Flocking, FollowBy, Idle, alert_friends, find_nearest_enemy, find_nearest_leader, fire_now, get_target_from_variables,
     MoveBase, MoveInInitDirection, MoveTowardsTargetNoPath, MoveToPoint, MoveToRandomVisiblePosition, Power,
     Runaway, Scanning, SimpleFollowByTarget, sleep, stop_moving, TriggerMapAction, TryFireToAnyone, all, optional,
-    act, never, time_limit, timer, while_target_alive,
+    GoToPoint, act, never, time_limit, timer, while_target_alive,
 };
 use super::order_queue::OrderKind;
 use crate::button::PRESS_AFTER;
@@ -1095,6 +1095,24 @@ pub fn hammer_ai() -> impl BehaviorNode<AiBlackboard, Orders> {
 /// do nothing. See the module docs.
 pub fn order_executor_ai() -> impl BehaviorNode<AiBlackboard, Orders> {
     named("Order", execute_orders(move_order(), carrier(), grab_cargo(), press_button()))
+}
+
+/// The player's brain while the Smart scheme is on (new, no C# origin): the
+/// smallest tree that carries out orders, `ExecuteOrders` over the same
+/// trees as [`order_executor_ai`] but for the `Move` order, which is
+/// [`GoToPoint`]'s (the player's extras: a time limit, re-plans, a straight
+/// line where the graph has no way, arrival within the car's radius). No
+/// autonomy: no target finding, no wandering; aim and fire stay the
+/// assist's. With no order it fails and writes nothing, so the car's intent
+/// stays the devices' and the assist's (`ai::player::carry_out_player`).
+/// `docs/plans/AI_COMPOSITION.md`, step 5.
+pub fn player_ai() -> impl BehaviorNode<AiBlackboard, Orders> {
+    named("PlayerOrders", execute_orders(player_move_order(), carrier(), grab_cargo(), press_button()))
+}
+
+/// The player's `Move` order: [`GoToPoint`].
+pub fn player_move_order() -> impl BehaviorNode<AiBlackboard, Orders> {
+    named("PlayerMoveOrder", act(GoToPoint))
 }
 
 /// `BTActionFactory.FollowLeader`: see the module docs.

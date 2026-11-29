@@ -144,25 +144,35 @@ commands a finger does (`src/assist/mod.rs` has the design):
   drop is pending on the magnet's job and the magnet stands the car while it
   drags. `Settings::tap_to_go` off: no `GoTo` from taps (the command itself
   stays for an AI).
-- **The job** (`assist/goto.rs`, `Assist::goto`): a pure `step` over a
-  `Scene`, the planner passed in. Plan with `plan_path` and steer with
-  `follow_stick` and `arrived`, which were extracted from the AI's
-  `go_to_position`, `MoveBase.tick` and `path_complete` (the AI uses them
-  too). Arrived is within the car's radius of the point. Re-plan every 3 s;
-  not moved 0.5 in 2 s re-plans, twice running gives up; 30 s time-out.
-- **Refusals**: no path, or a path a closed door blocks, is refused with a
-  red ring (0.8 s, `Assist::refused`) and the car does not move. With no
-  navigation graph or no way in it the car drives straight when no wall is in
-  the line (`SharedTerrain`); otherwise it is refused.
-- **Manual input wins**: any nonzero `move_dir` when the assist runs (the
-  devices write it afresh each frame) ends the job in that frame and the
+- **The order** (step 5a of `docs/plans/AI_COMPOSITION.md`): `GoTo` is an order
+  of the player's, `OrderKind::Move` with `OrderSource::Player` and
+  `OrderMode::Replace` (a new tap supersedes the last), carried out by the
+  player's brain (`ai::nodes::GoToPoint`, in the tree `trees::player_ai`), no
+  longer a job of the assist (`Assist::goto` and `assist_goto` are gone;
+  `assist/goto.rs` gives the order and shows the rings, and lists where each
+  extra lives now). A pure `step` over a `Going` and a `Scene` (the planner
+  passed in) is the drive. Plan with `plan_path` and steer with `follow_stick`
+  and `arrived`, which were extracted from the AI's `go_to_position`,
+  `MoveBase.tick` and `path_complete` (the AI uses them too). Arrived is within
+  the car's radius of the point. Re-plan every 3 s; not moved 0.5 in 2 s
+  re-plans, twice running gives up (`Failed`); 30 s time-out (`TimedOut`).
+- **Refusals**: no path, or a path a closed door blocks, is refused: the order
+  ends `Failed` at once, the red ring (0.8 s, `Assist::refused`) shows the
+  point one frame later, and the car does not move. With no navigation graph
+  or no way in it the car drives straight when no wall is in the line
+  (`SharedTerrain`); otherwise it is refused.
+- **Manual input wins**: any nonzero `move_dir` the devices wrote (noted by
+  `note_manual_input` before anything else writes) cancels the player's
+  orders that drive (`Cancelled`, the mask of the player's brain) and the
   stick is left as the hand wrote it. A tap on the own car that does nothing
-  else (no accelerator, no pending job) is `CancelGoTo`. A single tap
-  elsewhere does not cancel the drive (it clears the lock, as ever); a new
-  `GoTo` replaces it. A dead car or one nobody drives drops it.
+  else (no accelerator, no pending job) is `CancelGoTo` (`CancelOrders`, the
+  player's orders `Cancelled`). A single tap elsewhere does not cancel the
+  drive (it clears the lock, as ever); a new `GoTo` replaces it
+  (`Superseded`). A dead car or one nobody drives drops it (`Cancelled`).
 - **Independent of the rest**: auto-aim and fire, the magnet's and the
   accelerator's jobs run as before; the drive only writes `move_dir`.
-- **Visual**: a blue ring at the destination (`assist/view.rs`). The path's
+- **Visual**: a blue ring at the destination while the player has a `Move`
+  order (`assist/view.rs`). The path's
   dots are not drawn (follow-up if wanted).
 - **Follow-up, not built**: `Grab` on an out-of-reach box could drive within
   reach first (`GoTo` to the box with a 7-unit arrival). It needs a second

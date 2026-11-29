@@ -261,14 +261,16 @@ fn queued(app: &App, car: Entity) -> Vec<OrderId> {
 }
 
 #[test]
-fn the_player_has_a_blackboard_with_the_smart_scheme_and_no_tree_and_loses_it_without() {
+fn the_player_has_a_blackboard_with_the_smart_scheme_and_loses_it_without() {
     let mut app = world();
     let me = player(&mut app);
     let world = app.world();
     assert!(world.get::<Assist>(me).is_some());
     assert!(world.get::<PlayerBrain>(me).is_some());
     assert!(world.get::<AiBlackboard>(me).is_some());
-    assert!(world.get::<Orders>(me).is_none(), "it has no tree, so no orders from one");
+    // Its tree (`player_ai`) is added with the brain; no `BehaviorPlugin` runs
+    // it here, so nothing of it is on the car.
+    assert!(world.get::<Orders>(me).is_none());
 
     // An order it holds goes with the brain, `Cleared`.
     let order = give(&mut app, me, mv(5.0), OrderSource::Player, OrderMode::Replace);

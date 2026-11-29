@@ -17,6 +17,7 @@
 //! | [`FireToTarget`] | `BTActions/FireToTarget` |
 //! | [`SimpleFollowByTarget`] | `BTActions/SimpleFollowByTarget` |
 //! | [`MoveTowardsTargetNoPath`] | `BTActions/MoveTowardsTargetNoPath` |
+//! | [`GoToPoint`] | (new) `MoveToPoint` for the player's `Move` order, with a time limit, re-plans and a straight line where the graph has no way: `PlayerCarControlPath`'s idea |
 //! | [`MoveBase`], [`MoveToPoint`], [`FollowBy`], [`MoveToRandomVisiblePosition`] | `BTActions/MoveBase`, `MoveToPoint`, `FollowBy`, `MoveToRandomVisiblePosition`: drive along a [`NavPath`](crate::map::nav::NavPath) |
 //! | [`AimToTarget`] | `BTActions/AimToTarget` (in `FireToTarget.cs`) |
 //! | [`Stop`] | `BTActionFactory.StopAction` |
@@ -42,6 +43,7 @@ mod cargo;
 mod condition;
 mod execute_orders;
 mod flocking;
+mod go_to;
 mod optional;
 mod parallel;
 mod path;
@@ -61,4 +63,5 @@ pub use path::{
     FollowBy, MoveBase, MoveParams, MoveToPoint, MoveToRandomVisiblePosition, PositionFn, arrived, follow_stick, go_to_position, plan_path,
     to_go_world,
 };
+pub use go_to::{Driving, Finish, GoToPoint, Going, REPLAN_SECS, STUCK_DIST, STUCK_SECS, Scene, Step, TIMEOUT_SECS, plan_drive, step};
 pub use act::act;

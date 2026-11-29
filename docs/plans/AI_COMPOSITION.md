@@ -1,8 +1,9 @@
 # One brain for every car
 
 Status: agreed design; step 1 (the Orders API), step 2 (priorities and
-preemption), step 3 (the player's blackboard and the manual-stick mask)
-and step 4 (the shared fire blocks) are built. Supersedes the separate "assist"
+preemption), step 3 (the player's blackboard and the manual-stick mask),
+step 4 (the shared fire blocks) and step 5a (the player's GoTo as an order)
+are built. Supersedes the separate "assist"
 machinery of `docs/plans/SMART_CONTROLS.md` in the long run; the Smart
 scheme keeps working while it is moved over step by step.
 
@@ -41,7 +42,7 @@ when an order ended. The blocks do the driving.
   (from the `OrderIds` resource, taken by the sender); the brain answers
   `OrderEnded { car, id, outcome }` once for each order that leaves its queue:
   `Done`, `Failed`, `Cleared`, `Gone`, and (step 2) `Superseded`, (step 3) `Cancelled`
-  (the manual stick); still to come: `TimedOut`. Orders
+  (the manual stick, or a source's `CancelOrders`), (step 5a) `TimedOut`. Orders
   are not serialisable yet (they hold entities; an outer API will translate
   them to map ids at its edge, and is not a goal now).
 - **Composite orders**: an order may carry several things at once ("go
@@ -78,9 +79,8 @@ decided:
   (`intent.gadget`): `carry_out` turns `release_gadget` into a gadget cancel
   then (the cargo being dragged is let go; a cargo merely on the rope between
   the grab and the drop is left alone).
-- No per-source clear: `ClearOrders` clears every order of every source.
-  Nothing needs more yet (the player uses `Replace`); an LLM withdrawing its
-  own orders would add a variant of `OrderCommand`.
+- `ClearOrders` clears every order of every source; withdrawing one
+  source's orders is `CancelOrders` (step 5a), each `Cancelled`.
 - Not handled: a branch before `ExecuteOrders` in the tree (the support AI's
   attack) holding the car while an order is displaced: that order is then
   restarted when the node is next entered, with no gadget release (the
@@ -133,13 +133,93 @@ Built in step 3 (`src/ai/player.rs`); what was decided:
   `OrderOutcome::Cancelled` for each; a cancelled first order interrupts the
   tree (think at once) and releases the magnet's button if it was a cargo
   order; an order that was suspended and is first now gets `OrderResumed`.
-- **No tree, so no writes**: with no `Orders` on the car `carry_out_player`
+- **No orders, no writes**: with no `Orders` on the car `carry_out_player`
   writes nothing, and the intent is the devices' and the assist's, as before.
   The gather treats the player's blackboard as running, so it thinks on the
-  0.25 s period rather than every step (with no tree, nothing else would
-  stop it casting sight lines to every enemy in range each step).
+  0.25 s period rather than every step (with no order, the tree would
+  otherwise think, and cast sight lines to every enemy in range, each step).
+  Since step 5a the car has a tree (below); step 3 had none.
 - A GoTo, grab or boost that moves to the brain in step 5 should keep its
   own `manual` test off `PlayerView::manual`.
+
+## The player's GoTo (step 5a)
+
+Built in step 5a (`src/ai/nodes/go_to.rs`, `src/assist/goto.rs`,
+`tests/assist_goto.rs`); what was decided:
+
+- **The player's tree** (`trees::player_ai`, a `Behavior` that `sync_assist`
+  adds and removes with the brain, and `set_control` stops): the smallest tree
+  that carries out orders, `ExecuteOrders` over the same four order trees as
+  the order executor AI's, with `GoToPoint` for the `Move` order. No
+  autonomy: no target finding, no wandering; aim and fire stay `assist_drive`'s
+  until step 6. With an empty queue the tree fails and the car has no `Orders`,
+  so `carry_out_player` writes nothing and the stick and the trigger stay the
+  devices' and the assist's (`tests/assist_goto.rs`). A map's order given to
+  the player's car is now carried out too (before, it was kept and never run);
+  no map does that with the Smart scheme.
+- **The order**: a double tap on bare ground still sends `ClearTarget` and
+  `GoTo` (the commands the tap layer, and later the AI player, send);
+  `apply_commands` turns `GoTo` into `GiveOrder { Move { to }, RemoveOnTry,
+  Player, Replace }` and `CancelGoTo` into `CancelOrders { Player }`. `RemoveOnTry`:
+  a try that fails (no way, stuck, out of time) is the end of it, never tried again.
+- **`CancelOrders { car, source }`** is a new `OrderCommand`: every order of
+  that source ends `Cancelled`, the tree is interrupted (think at once, the
+  order's subtree dropped, a cargo order lets go of the button) and a
+  suspended lower order resumes. The earlier "no per-source clear" said
+  nothing needed one yet; `CancelGoTo` does. The manual stick's cancel
+  (`cancel_on_manual`) shares the code (`order_queue::cancel_orders`), and now
+  also cancels the player's orders that drive for a dead car or one nobody
+  drives (`NoInput`), as the job dropped itself then.
+- **`GoToPoint` and the map's `MoveToPoint`**: the order tree the map's
+  `MoveOrder` has (`MoveToPoint`) already does the plan (`plan_path`), the
+  steering (`follow_stick`), the arrival test and the clearing of the stick, and
+  refuses a point with no path; it is not touched, so AI cars behave as before
+  (`tests/ai_orders.rs`: a map `MoveOrder` has no time limit). What the job had
+  and it has not is `GoToPoint`'s: a 30 s time-out (`OrderOutcome::TimedOut`,
+  the new outcome the design held back), a re-plan every 3 s from where the
+  car is (a failed re-plan keeps the path), a stuck check that re-plans once
+  before giving up (`MoveToPoint`'s own check gives up on the first miss), a straight line
+  where the graph has no way and no wall is in it, and arrival within the car's
+  radius (the map's order: radius + 1). They are an action beside `MoveToPoint`,
+  not parameters of it, because they need state of their own (the old job's pure
+  `step` moved over, tests and all). The full table of where each extra of the job
+  lives now is in `assist/goto.rs`.
+- **Refusal and the rings**: a point with no path does not start the action,
+  the order ends `Failed`, and the action notes the point on the blackboard
+  (`AiBlackboard::refuse`); the assist (`goto::note_refusal`, its next frame)
+  turns it into the red ring (`Assist::refused`, fading in 0.8 s). A stuck car
+  also ends `Failed`, but is no refusal, as before. The blue ring is shown
+  while the player's queue holds a `Move` order of the player's (`goto::going_to`),
+  no job state in the assist any more (`Assist::goto` and `assist_goto` are gone).
+- **A manual stick** cancels the order (`Cancelled`) in the fixed step the
+  hand is noted, where the job ended itself in the frame; the hand's stick is
+  never overwritten.
+- **Systems order.** The devices and the assist run in `PreUpdate`; the tree in
+  `FixedUpdate`, after `apply_orders` and `cancel_on_manual`, before
+  `carry_out_player`, which is before the car drives. The devices write
+  `move_dir` afresh each frame and the old job wrote it every frame after
+  them; the brain writes it in the fixed step, so in a frame with no fixed step
+  the stick would be zero, `Update` systems (the engine's sound, the speed
+  trail) would see it flicker, and the next gather would see a zero stick, so
+  `MoveBase`'s stuck check, which reads the car's own stick, could never fire.
+  `hold_brain_stick` (assist chain, after `note_manual_input`) puts the stick
+  the brain drove with back unless a hand is on it, as an AI car's stays
+  between steps; `carry_out_player` lets it go the step nothing drives. A frame
+  with several fixed steps keeps the intent from the first for the next.
+- **Latency**: a `Replace` interrupts the tree, so the order the command gives in
+  `PreUpdate` is applied in the next fixed step of the same frame, the tree
+  thinks at once and the car's stick is written in that step
+  (`tests/assist_goto.rs`: one update from the command). A frame with no fixed step
+  waits for the next; the red ring of a refusal shows one frame later (the
+  assist notes it in its next `PreUpdate`).
+- **Differences a player could feel**: none meant. The drive starts in the
+  step the order is applied (the same frame as the double tap when it holds a
+  fixed step, one frame later otherwise), the cancel by a hand happens in the
+  fixed step of the frame the hand is noted (the hand's stick is the car's
+  either way), and the red ring of a refusal comes one frame later. A stuck
+  car, a re-plan and the time-out are the job's rules over again. A point that
+  is arrived at is left within the car's radius, as before (the map's order
+  would stop a unit short).
 
 ## Shared fire blocks
 
@@ -206,9 +286,9 @@ queue and the API, and can adopt the rest later.
 3. The player's blackboard and the manual-stick mask. **Built.**
 4. Shared blocks for acquiring a target, aiming and firing (`FirePolicy`),
    taken out of `assist_drive` and the AI's fire nodes. **Built.**
-5. The player's GoTo as an order through the brain; then grab and drop;
-   then boost. Each keeps its documented extras (refusal ring, pending
-   wait, release window); the assist tests stay green.
+5. The player's GoTo as an order through the brain (**5a built**); then
+   grab and drop; then boost. Each keeps its documented extras (refusal
+   ring, pending wait, release window); the assist tests stay green.
 6. Firing as a reflex block replaces the rest of `assist_drive`.
 7. The autonomous player: a planner issuing orders, and an autoplay run of
    the campaign that reports which maps it passes.

@@ -82,7 +82,7 @@ impl Default for MoveParams {
 }
 
 /// `MoveBase.PathComplete` over plain values (shared with the player's
-/// `GoTo`, `assist::goto`): the carrot is at the end of the open `path` and
+/// `GoToPoint`): the carrot is at the end of the open `path` and
 /// the car at `pos` is within its `radius` of it, or the car is within its
 /// radius plus `min_dist` of the `target` it goes to.
 pub fn arrived(path: Option<&NavPath>, pos: Vec2, target: Vec2, radius: f32, min_dist: f32) -> bool {
@@ -113,7 +113,7 @@ fn in_progress(bb: &AiBlackboard, params: MoveParams) -> bool {
 }
 
 /// `MoveBase.Tick`'s steering over plain values (shared with the player's
-/// `GoTo`): the carrot of `path` runs on ahead of a car at `pos` moving at
+/// `GoToPoint`): the carrot of `path` runs on ahead of a car at `pos` moving at
 /// `velocity` (`step` seconds a frame), and the stick points at it, times
 /// `speed_rate`.
 pub fn follow_stick(path: &mut NavPath, pos: Vec2, velocity: Vec2, step: f32, speed_rate: f32) -> Vec2 {
@@ -167,7 +167,7 @@ pub fn go_to_position(bb: &mut AiBlackboard, pos: Vec2) -> bool {
 }
 
 /// The part of `GoToPosition` that asks the navigation (shared with the
-/// player's `GoTo`): a path from `from` to `to` that nothing blocks, or the
+/// player's `GoToPoint`): a path from `from` to `to` that nothing blocks, or the
 /// first thing that blocks it (`Err(Some)`, a closed door), or `Err(None)`
 /// for no way at all (or no navigation graph).
 pub fn plan_path(nav: Option<&Navigation>, from: Vec2, to: Vec2) -> Result<NavPath, Option<Blocker>> {

@@ -82,9 +82,11 @@
 //!   gadget's button until the gadget has worked (its own charge time),
 //!   then lets go. Refused unless the energy is whole.
 //!
-//! - **Go to** ([`goto`]): [`PlayerCommand::GoTo`] plans a path with the
-//!   navigation and drives the car along it as the AI does, writing the
-//!   intent's `move_dir`; any manual drive input ends it. The Smart scheme's
+//! - **Go to** ([`goto`]): [`PlayerCommand::GoTo`] gives the car an order, a
+//!   `Move` of the player's that replaces the one in hand, which the
+//!   player's brain carries out ([`crate::ai::nodes::GoToPoint`]: a path from
+//!   the navigation, steered as the AI does, writing the intent's
+//!   `move_dir`); any manual drive input cancels it. The Smart scheme's
 //!   *double tap* on bare ground (nothing on the rope) is `ClearTarget`, as
 //!   the first tap already was, and `GoTo` ([`tap::is_double_tap`]; gated by
 //!   `Settings::tap_to_go`, which only the finger's reading of the taps
@@ -106,8 +108,10 @@ use avian2d::prelude::{Collider, LinearVelocity, Position, Sensor};
 use bevy::prelude::*;
 
 use crate::ai::fire_blocks::{self, FirePolicy};
-use crate::ai::player::note_manual_input;
-use crate::ai::{AiBlackboard, PlayerBrain};
+use crate::ai::player::{hold_brain_stick, note_manual_input};
+use crate::ai::trees::player_ai;
+use crate::ai::{AiBlackboard, OrderCommand, OrderGiver, OrderIds, OrderQueue, PlayerBrain};
+use flatbt_bevy::prelude::{Behavior, BehaviorCommands};
 use crate::car::CarRadius;
 use crate::car::control::{AutoAimVisible, Team};
 use crate::controls::{DeviceSystems, LocalPlayer, NoInput, PlayerIntent, reach};
@@ -151,9 +155,10 @@ pub enum PlayerCommand {
     Boost,
     /// Drive to this point (world) along a path from the navigation, until
     /// there, or until a manual drive input, a refusal (no way) or a
-    /// time-out ([`goto`]). Replaces a drive in hand; ignored for a dead car.
+    /// time-out ([`goto`]): an order of the player's, carried out by the
+    /// player's brain, that replaces the one in hand. Ignored for a dead car.
     GoTo(Vec2),
-    /// Give up the drive in hand.
+    /// Give up the drive in hand (the player's orders are withdrawn).
     CancelGoTo,
 }
 
@@ -190,10 +195,8 @@ pub struct Assist {
     cancel_gadget: bool,
     /// The accelerator's button is in the assist's hand ([`boost`]).
     pub boost: Option<boost::Boosting>,
-    /// The drive to a point in hand ([`goto`]).
-    pub goto: Option<goto::Going>,
     /// A `GoTo` that was refused (no way there): the point and the seconds
-    /// its red marker has left.
+    /// its red marker has left ([`goto`]).
     pub refused: Option<(Vec2, f32)>,
     /// Fire at the locked explosive is held: the car is within its blast
     /// ([`context::holds_fire`]).
@@ -206,7 +209,7 @@ pub struct Assist {
 
 impl Default for Assist {
     fn default() -> Self {
-        Assist { lock: None, soft: None, auto_aim: true, auto_fire: true, cargo: None, cancel_gadget: false, boost: None, goto: None, refused: None, too_close: false, dry: false, pulse: 0.0 }
+        Assist { lock: None, soft: None, auto_aim: true, auto_fire: true, cargo: None, cancel_gadget: false, boost: None, refused: None, too_close: false, dry: false, pulse: 0.0 }
     }
 }
 
@@ -226,9 +229,21 @@ pub struct AssistPlugin;
 
 impl Plugin for AssistPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<Tapped>().add_message::<Commanded>().add_systems(
+        // `GoTo` is an order: the API's resource and message are needed even
+        // where the orders are not carried out (`OrdersPlugin` adds them too).
+        app.init_resource::<OrderIds>().add_message::<OrderCommand>().add_message::<Tapped>().add_message::<Commanded>().add_systems(
             PreUpdate,
-            (sync_assist, note_manual_input, resolve_taps, apply_commands, assist_drive, magnet::assist_cargo, boost::assist_boost, goto::assist_goto)
+            (
+                sync_assist,
+                note_manual_input,
+                hold_brain_stick,
+                resolve_taps,
+                apply_commands,
+                goto::note_refusal,
+                assist_drive,
+                magnet::assist_cargo,
+                boost::assist_boost,
+            )
                 .chain()
                 .in_set(AssistSystems)
                 .after(DeviceSystems)
@@ -280,9 +295,10 @@ fn is_enemy(team: &Team, other: &Team, health: &Health) -> bool {
 /// it away otherwise; keeps its two options as the settings have them.
 /// Without [`Settings`] the scheme is Classic.
 ///
-/// The car also has a brain while the scheme is Smart: [`PlayerBrain`] and an
-/// [`AiBlackboard`] (`docs/plans/AI_COMPOSITION.md`, step 3), gone with the
-/// scheme (its orders `Cleared`). A car that had them and is not the player's
+/// The car also has a brain while the scheme is Smart: [`PlayerBrain`], an
+/// [`AiBlackboard`] (`docs/plans/AI_COMPOSITION.md`, step 3) and the tree that
+/// carries out its orders ([`player_ai`], step 5), gone with the scheme (its
+/// orders `Cleared`). A car that had them and is not the player's
 /// any more (a hand-over) loses them too.
 #[allow(clippy::type_complexity)]
 pub fn sync_assist(
@@ -313,7 +329,7 @@ pub fn sync_assist(
         }
         match (brain, smart) {
             (false, true) => {
-                commands.entity(car).insert((PlayerBrain, AiBlackboard::new(car.to_bits())));
+                commands.entity(car).insert((PlayerBrain, AiBlackboard::new(car.to_bits()), Behavior::for_tree(player_ai)));
             }
             (true, false) => drop_brain(&mut commands, car),
             _ => {}
@@ -324,10 +340,10 @@ pub fn sync_assist(
     }
 }
 
-/// The player's car without its brain: the marker, the blackboard and the
-/// orders it was given.
+/// The player's car without its brain: the marker, the blackboard, the tree
+/// and the orders it was given.
 fn drop_brain(commands: &mut Commands, car: Entity) {
-    commands.entity(car).remove::<(PlayerBrain, AiBlackboard)>().queue(crate::ai::order_queue::forget_orders);
+    commands.entity(car).remove::<(PlayerBrain, AiBlackboard)>().stop_behavior(player_ai).queue(crate::ai::order_queue::forget_orders);
 }
 
 fn assist_from(settings: Option<&Settings>) -> Assist {
@@ -374,7 +390,10 @@ pub fn resolve_taps(
     settings: Option<Res<Settings>>,
     mut last_tap: Local<Option<tap::LastTap>>,
     mut last_ask: Local<Option<(Entity, f32)>>,
-    players: Query<(Entity, &Team, &Assist, Option<&Magnet>, Has<Accelerator>, Option<&Position>, Option<&CarRadius>, Option<&Weapon>), With<LocalPlayer>>,
+    players: Query<
+        (Entity, &Team, &Assist, Option<&Magnet>, Has<Accelerator>, Option<&Position>, Option<&CarRadius>, Option<&Weapon>, Option<&OrderQueue>),
+        With<LocalPlayer>,
+    >,
     cars: Cars,
     linkable: Query<(Entity, &Position, Option<&Team>, Option<&Health>), With<Linkable>>,
     hurtable: Query<(Entity, &Position, Option<&Health>, Option<&Explosive>), HurtableThing>,
@@ -386,7 +405,7 @@ pub fn resolve_taps(
         let double = go_enabled && tap::is_double_tap(*last_tap, tap.ground, now);
         // Whether this tap was plain ground, to be the first of a double.
         let mut plain = false;
-        for (car, team, assist, magnet, accelerator, own, radius, gun) in &players {
+        for (car, team, assist, magnet, accelerator, own, radius, gun, orders) in &players {
             let towing = magnet.is_some_and(|m| m.towing().is_some());
             let enemies = cars
                 .iter()
@@ -467,7 +486,7 @@ pub fn resolve_taps(
                     write(PlayerCommand::Boost);
                 } else if magnet.is_some() && assist.cargo.is_some() {
                     write(PlayerCommand::CancelCargo);
-                } else if assist.goto.is_some() {
+                } else if orders.is_some_and(|q| goto::going_to(q).is_some()) {
                     write(PlayerCommand::CancelGoTo);
                 }
                 continue;
@@ -513,6 +532,7 @@ pub fn apply_commands(
     cars: Query<(&Team, &Health)>,
     linkable: Query<(), With<Linkable>>,
     hurtable: Query<Option<&Health>, HurtableThing>,
+    mut orders: OrderGiver,
 ) {
     for Commanded { car, command } in commands.read() {
         let Ok((mut assist, team, magnet, accelerator, own_health)) = assists.get_mut(*car) else {
@@ -556,11 +576,11 @@ pub fn apply_commands(
             PlayerCommand::GoTo(at) => {
                 if own_health.hp > 0 {
                     debug!("assist: go to {at:?}");
-                    assist.goto = Some(goto::Going::new(at));
+                    goto::give_order(&mut orders, *car, at);
                     assist.refused = None;
                 }
             }
-            PlayerCommand::CancelGoTo => assist.goto = None,
+            PlayerCommand::CancelGoTo => goto::cancel_orders(&mut orders, *car),
             PlayerCommand::Boost => {
                 if accelerator.is_some_and(Accelerator::ready) && assist.boost.is_none() && own_health.hp > 0 {
                     debug!("assist: boost");
