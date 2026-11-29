@@ -235,3 +235,24 @@ targetable."
   want a grab on a thing that has an enemy in its blast, a tap on a thing
   that is already locked could mean grab. Not built.
 - **Testing aid**: `--lock-nearest` still locks the nearest enemy car only.
+
+## Choices made for auto-fire and energy
+
+The player's shots draw on `Energy` (`weapon/model.rs`: a store of 1 that
+refills 0.5 a second a second after the last spend; a pull without enough
+overloads it, clicks, and locks the gun until it is over half). A finger
+cannot watch the bar, so `assist::energy` does:
+
+- **Pause** auto-fire (locked or soft target alike) when the gun is
+  overloaded or the bar holds less than one shot (`Options::energy`, at most
+  the whole bar); nothing is pulled, so nothing clicks and nothing overloads.
+- **Resume** when the gun is not overloaded and the bar holds the resume
+  level: one shot for the pulse guns (Railgun, Rocket, Shotgun); for the
+  rest a burst (the bullets of a pull times their cost, between a quarter and
+  half the bar: half is the store's own cooldown level). While paused nothing is spent, so the bar only rises
+  and the two levels make a hysteresis: no flicker at the edge.
+- The aim stays on the target meanwhile; manual fire is untouched; a car with
+  no `PlayerEnergy` (an AI's gun) never pauses. This replaces the earlier
+  difference "no energy check before auto-firing".
+- Not done: the Hammer (works by itself); a Laser held through its own empty
+  bar stops by the same rule, it is not warned beforehand.

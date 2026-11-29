@@ -55,6 +55,9 @@
 //!   magnet's reach, shoots it when an enemy stands in its blast and the car
 //!   does not, and otherwise grabs on a tap and shoots on a double tap. The
 //!   assist never fires at an explosive while its own car is within the blast.
+//! - **Energy** ([`energy`]): auto-fire pauses while the gun cannot pay
+//!   for a shot (or is overloaded) and resumes once the bar holds a burst
+//!   (one shot for the pulse guns); the aim stays on the target meanwhile.
 //! - Aim help ([`crate::weapon::aim_help`]) still leans the aim a quarter
 //!   of the way back to its own candidate; with the aim already on a target
 //!   it only helps.
@@ -87,6 +90,7 @@
 
 pub mod boost;
 pub mod context;
+pub mod energy;
 pub mod goto;
 pub mod magnet;
 pub mod tap;
@@ -105,7 +109,7 @@ use crate::render::camera::MainCamera;
 use crate::settings::{ControlScheme, Settings};
 use crate::weapon::aim_help::in_view;
 use crate::weapon::model::{Kind, closer_by_chebyshev};
-use crate::weapon::{IgnoresWeapons, Weapon};
+use crate::weapon::{IgnoresWeapons, PlayerEnergy, Weapon};
 
 /// Seconds between the accurate-shot pulses of a Railgun-like gun; its own
 /// reload decides how often it really fires.
@@ -187,13 +191,15 @@ pub struct Assist {
     /// Fire at the locked explosive is held: the car is within its blast
     /// ([`context::holds_fire`]).
     pub too_close: bool,
+    /// Auto-fire is paused for want of energy ([`energy`]).
+    pub dry: bool,
     /// Seconds to the next accurate-shot pulse.
     pulse: f32,
 }
 
 impl Default for Assist {
     fn default() -> Self {
-        Assist { lock: None, soft: None, auto_aim: true, auto_fire: true, cargo: None, cancel_gadget: false, boost: None, goto: None, refused: None, too_close: false, pulse: 0.0 }
+        Assist { lock: None, soft: None, auto_aim: true, auto_fire: true, cargo: None, cancel_gadget: false, boost: None, goto: None, refused: None, too_close: false, dry: false, pulse: 0.0 }
     }
 }
 
@@ -561,7 +567,7 @@ pub fn assist_drive(
     time: Res<Time>,
     terrain: Option<Res<crate::ai::SharedTerrain>>,
     cameras: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
-    mut players: Query<(&mut Assist, &mut PlayerIntent, &Weapon, &Position, &Team, &Health, Has<NoInput>, Option<&CarRadius>), With<LocalPlayer>>,
+    mut players: Query<(&mut Assist, &mut PlayerIntent, &Weapon, &Position, &Team, &Health, Has<NoInput>, Option<&PlayerEnergy>, Option<&CarRadius>), With<LocalPlayer>>,
     cars: Cars,
     things: Query<(&Position, Option<&Collider>, Option<&LinearVelocity>, Option<&Health>, Option<&Explosive>), HurtableThing>,
 ) {
@@ -581,7 +587,7 @@ pub fn assist_drive(
                 })
             })
     };
-    for (mut assist, mut intent, gun, position, team, health, off, own_radius) in &mut players {
+    for (mut assist, mut intent, gun, position, team, health, off, stored, own_radius) in &mut players {
         if health.hp <= 0 {
             continue;
         }
@@ -623,6 +629,12 @@ pub fn assist_drive(
         if off || gun.kind.auto_fire() {
             continue;
         }
+        // Out of energy, firing would only click (and overload the store).
+        let dry = energy::dry(assist.dry, stored.map(|e| &e.0), &gun.options, fires_on_pulse(gun.kind));
+        if assist.dry != dry {
+            debug!("assist: auto-fire {}", if dry { "paused, out of energy" } else { "resumed" });
+            assist.dry = dry;
+        }
         // Never shoot an explosive while the car is in its blast.
         let close = assist.target().is_some_and(|t| {
             things.get(t).is_ok_and(|(at, _, _, _, explosive)| {
@@ -652,7 +664,7 @@ pub fn assist_drive(
         // A gun with a barrel must point at the target; a coil or a wave
         // has none.
         let pointing = !gun.kind.is_complex() || gun.in_fire_range(foe.pos, foe.radius);
-        if assist.auto_fire && in_reach && pointing && !close {
+        if assist.auto_fire && in_reach && pointing && !dry && !close {
             intent.fire = true;
             if fires_on_pulse(gun.kind) {
                 assist.pulse -= dt;
