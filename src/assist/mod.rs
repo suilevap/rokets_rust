@@ -62,6 +62,12 @@
 //!   of the way back to its own candidate; with the aim already on a target
 //!   it only helps.
 //!
+//! The lead, the reach, the pointing test, the pulses, the energy pause and the
+//! blast hold are the shared blocks of [`crate::ai::fire_blocks`] under the
+//! player's [`FirePolicy::assist`]; the enemies' fire nodes call the same with
+//! theirs (`docs/plans/AI_COMPOSITION.md`, step 4). The lock, the soft target's
+//! rule and the gates stay here.
+//!
 //! Without [`Assist`] (the Classic scheme) none of this runs and the
 //! controls behave as before. [`sync_assist`] adds it to, or takes it from,
 //! the player's car as the settings say.
@@ -99,6 +105,7 @@ pub mod view;
 use avian2d::prelude::{Collider, LinearVelocity, Position, Sensor};
 use bevy::prelude::*;
 
+use crate::ai::fire_blocks::{self, FirePolicy};
 use crate::ai::player::note_manual_input;
 use crate::ai::{AiBlackboard, PlayerBrain};
 use crate::car::CarRadius;
@@ -113,9 +120,7 @@ use crate::weapon::aim_help::in_view;
 use crate::weapon::model::{Kind, closer_by_chebyshev};
 use crate::weapon::{IgnoresWeapons, PlayerEnergy, Weapon};
 
-/// Seconds between the accurate-shot pulses of a Railgun-like gun; its own
-/// reload decides how often it really fires.
-pub const PULSE_SECS: f32 = 0.3;
+pub use crate::ai::fire_blocks::{PULSE_SECS, fires_on_pulse, lead_point};
 /// A lock outlives the gun's range by this factor.
 pub const LOCK_RANGE_FACTOR: f32 = 2.0;
 
@@ -571,20 +576,6 @@ pub fn thing_radius(collider: Option<&Collider>) -> f32 {
     collider.map_or(0.5, |c| c.shape_scaled().compute_local_aabb().half_extents().max_element())
 }
 
-/// Where to aim to hit a target that moves at `vel`, from `from`, with
-/// bullets that fly at `speed` (0: they arrive at once, no lead).
-pub fn lead_point(from: Vec2, target: Vec2, vel: Vec2, speed: f32) -> Vec2 {
-    if speed <= 0.0 {
-        return target;
-    }
-    target + vel * (from.distance(target) / speed)
-}
-
-/// Whether a gun fires only on an accurate pull (`FireType.ShootAccurate`).
-pub fn fires_on_pulse(kind: Kind) -> bool {
-    matches!(kind, Kind::Railgun | Kind::Rocket | Kind::Shotgun)
-}
-
 /// Layer 2: the assist's state and the stick's intent become the car's
 /// aim and trigger.
 #[allow(clippy::type_complexity)]
@@ -627,7 +618,8 @@ pub fn assist_drive(
             }
         }
         // With no lock, what the aim help would take, near and in sight.
-        let soft = if assist.lock.is_some() || !(assist.auto_aim || assist.auto_fire) {
+        let policy = FirePolicy::assist(assist.auto_aim, assist.auto_fire);
+        let soft = if assist.lock.is_some() || !policy.wants_target() {
             None
         } else {
             let wanted = |car: &CarItem| {
@@ -639,12 +631,7 @@ pub fn assist_drive(
                     && !blocked(from, at.0)
             };
             let kept = assist.soft.and_then(|e| cars.get(e).ok()).filter(wanted).map(|c| c.0);
-            kept.or_else(|| {
-                cars.iter()
-                    .filter(wanted)
-                    .min_by(|a, b| a.2.0.distance_squared(from).total_cmp(&b.2.0.distance_squared(from)))
-                    .map(|c| c.0)
-            })
+            fire_blocks::acquire(kept, || cars.iter().filter(wanted).map(|c| (c.0, c.2.0)).collect(), from)
         };
         if assist.soft != soft {
             debug!("assist: soft target {:?} -> {:?}", assist.soft, soft);
@@ -655,7 +642,7 @@ pub fn assist_drive(
             continue;
         }
         // Out of energy, firing would only click (and overload the store).
-        let dry = energy::dry(assist.dry, stored.map(|e| &e.0), &gun.options, fires_on_pulse(gun.kind));
+        let dry = fire_blocks::energy_paused(&policy, assist.dry, stored.map(|e| &e.0), &gun.options, gun.kind);
         if assist.dry != dry {
             debug!("assist: auto-fire {}", if dry { "paused, out of energy" } else { "resumed" });
             assist.dry = dry;
@@ -663,7 +650,7 @@ pub fn assist_drive(
         // Never shoot an explosive while the car is in its blast.
         let close = assist.target().is_some_and(|t| {
             things.get(t).is_ok_and(|(at, _, _, _, explosive)| {
-                context::holds_fire(assist.too_close, from, own_radius.map_or(0.0, |r| r.0), at.0, explosive.map(|e| e.blast.range))
+                fire_blocks::blast_held(&policy, assist.too_close, from, own_radius.map_or(0.0, |r| r.0), at.0, explosive.map(|e| e.blast.range))
             })
         });
         if assist.too_close != close {
@@ -675,9 +662,8 @@ pub fn assist_drive(
             continue;
         };
         debug!("assist: target {:?} at {:?}, gun at {:?}, aim_help={}", assist.target(), foe.pos, gun.at, assist.auto_aim);
-        if assist.auto_aim {
-            let at = lead_point(gun.at, foe.pos, foe.vel, gun.options.bullet_speed);
-            let aim = (at - gun.at).normalize_or_zero();
+        if policy.aim {
+            let aim = fire_blocks::aim_direction(policy.lead, gun.at, foe.pos, foe.vel, gun.options.bullet_speed);
             if aim != Vec2::ZERO {
                 intent.aim_dir = aim;
                 if !intent.gadget {
@@ -685,21 +671,20 @@ pub fn assist_drive(
                 }
             }
         }
-        let in_reach = closer_by_chebyshev(from, foe.pos, range) && !blocked(from, foe.pos);
-        // A gun with a barrel must point at the target; a coil or a wave
-        // has none.
-        let pointing = !gun.kind.is_complex() || gun.in_fire_range(foe.pos, foe.radius);
-        if assist.auto_fire && in_reach && pointing && !dry && !close {
+        let facts = fire_blocks::Facts {
+            in_reach: fire_blocks::in_reach(&policy, from, foe.pos, range, || blocked(from, foe.pos)),
+            // A gun with a barrel must point at the target; a coil or a wave
+            // has none.
+            pointing: fire_blocks::pointing(&policy, gun.kind.is_complex(), &gun.fire_range(), foe.pos, foe.radius),
+            dry,
+            held: close,
+        };
+        let pull = fire_blocks::pull(&policy, fires_on_pulse(gun.kind), &mut assist.pulse, dt, facts);
+        if pull.fire {
             intent.fire = true;
-            if fires_on_pulse(gun.kind) {
-                assist.pulse -= dt;
-                if assist.pulse <= 0.0 {
-                    intent.fire_accurate = true;
-                    assist.pulse = PULSE_SECS;
-                }
-            }
-        } else {
-            assist.pulse = 0.0;
+        }
+        if pull.accurate {
+            intent.fire_accurate = true;
         }
     }
 }
