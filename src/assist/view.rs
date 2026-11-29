@@ -1,4 +1,4 @@
-//! The lock marker: a ring on the car the player's car aims at.
+//! The lock marker: a ring on the car or thing the player's car aims at.
 //!
 //! A red ring (`UI/BigCircle`, the touch gadget's circle), a bit
 //! wider than the target and turning slowly, drawn above everything in the
@@ -28,6 +28,8 @@ pub const RING: &str = "UI/BigCircle";
 /// Opacity of the lock's ring and of the soft target's.
 const LOCK_ALPHA: f32 = 0.9;
 const SOFT_ALPHA: f32 = 0.3;
+/// A lock whose fire is held (the car is in the blast): dimmed.
+const HELD_ALPHA: f32 = 0.35;
 /// The ring's diameter in the target's diameters.
 const SIZE: f32 = 1.8;
 /// Turns a second.
@@ -86,12 +88,12 @@ fn show_marker(
     quad: Res<UnitQuad>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     players: Query<&Assist, With<LocalPlayer>>,
-    cars: Query<(&Position, &CarRadius)>,
+    cars: Query<(&Position, Option<&CarRadius>, Option<&Collider>)>,
     mut markers: Query<(Entity, &mut Transform, &mut Visibility, &mut SpriteTint), With<LockMarker>>,
 ) {
     let aimed = players.iter().find_map(|a| {
-        let (target, alpha) = a.lock.map(|e| (e, LOCK_ALPHA)).or(a.soft.map(|e| (e, SOFT_ALPHA)))?;
-        cars.get(target).ok().map(|(at, radius)| (at.0, radius.0, alpha))
+        let (target, alpha) = a.lock.map(|e| (e, if a.too_close { HELD_ALPHA } else { LOCK_ALPHA })).or(a.soft.map(|e| (e, SOFT_ALPHA)))?;
+        cars.get(target).ok().map(|(at, radius, collider)| (at.0, radius.map_or_else(|| super::thing_radius(collider), |r| r.0), alpha))
     });
     let Some((_, mut transform, mut visibility, mut tint)) = markers.iter_mut().next() else {
         // Not there yet: make it, hidden, once something is aimed at.
