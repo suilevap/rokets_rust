@@ -73,6 +73,10 @@
 //! [`Thing`]s the gather copies in ([`AiBlackboard::watched`]), the magnet
 //! itself a [`MagnetState`].
 //!
+//! The player's car has a blackboard too while the Smart scheme is on
+//! ([`player`](super::player): `PlayerBrain`, [`PlayerView`]), filled by the
+//! same gather; it has no tree.
+//!
 //! Not ported: `AiBlackboard`'s other states (`SeeTargetForward`: no tree
 //! reads it),
 //! `AdditionalTargetPosition`, `LastDamagerPosition` (copied by `Uii` in C#,
@@ -99,6 +103,7 @@ use flatbt_bevy::Tick;
 
 use super::navigation::Navigation;
 use super::order_queue::{Order, OrderId, OrderKind, OrderQueue};
+use super::player::PlayerView;
 use crate::map::nav::{Blocker, NavPath};
 use crate::map::terrain::Terrain;
 use crate::weapon::model::{FireRange, closer_by_chebyshev, due};
@@ -390,6 +395,9 @@ pub struct AiBlackboard {
     /// cleared, so `ExecuteOrders` drops it and starts the first one
     /// (`nodes::execute_orders`).
     pub order_interrupted: bool,
+    /// What only the player's car has: the devices, the assist's targets
+    /// and the energy store ([`PlayerView`]). Default on an AI car's.
+    pub player: PlayerView,
     /// The car's magnet; `None` with no `ChainGadget` (`Entity is Car &&
     /// Gadget is ChainGadget`).
     pub magnet: Option<MagnetState>,
@@ -501,6 +509,7 @@ impl AiBlackboard {
             executing: None,
             interrupt_pending: false,
             order_interrupted: false,
+            player: PlayerView::default(),
             magnet: None,
             things: Vec::new(),
             gadget_cancel: false,

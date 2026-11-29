@@ -1,0 +1,325 @@
+//! The player's car in the brain: its blackboard, the marker that tells it
+//! from an AI car, and the manual-stick mask.
+//!
+//! New in the port (`docs/plans/AI_COMPOSITION.md`, step 3; C# had no such
+//! thing: the player's `PlayerCarControl` was never a behaviour-tree
+//! control). While the Smart scheme is on ([`crate::assist::sync_assist`])
+//! the `LocalPlayer` car has an [`AiBlackboard`], filled by the same gather
+//! as every AI car's, and the marker [`PlayerBrain`]. Nothing drives the car
+//! through the brain yet (it has no tree, so no [`Orders`]); the Smart
+//! scheme's jobs still write the intent ([`crate::assist`]). This is the
+//! ground for the next steps, where GoTo, the grab and the boost become
+//! orders and the blocks take the aim and the fire.
+//!
+//! # The marker
+//!
+//! A blackboard is not a sign of an AI car any more, so every place that took
+//! it for one has to tell the player's car apart. [`PlayerBrain`] is the
+//! one marker for that: `Without<PlayerBrain>` where the car must stay out
+//! (`ai::carry_out`, `AIAdjustment`, `SetPath`, `GrabCargoOrder`'s
+//! `ActionOnGrab`, the support AI's friend minds) and `With<PlayerBrain>`
+//! for the player's own systems below. See `ARCHITECTURE.md` for the audit.
+//!
+//! # What the player's blackboard has that an AI car's has not
+//!
+//! [`PlayerView`], in [`AiBlackboard::player`]:
+//!
+//! - [`Manual`]: what a device holds this frame, the stick and the gadget's
+//!   button. The devices write the intent afresh every frame, and the
+//!   assist writes over it after them, so it is noted between the two
+//!   ([`note_manual_input`], in the assist's chain). It is the same test as
+//!   `GoTo` made for itself (`intent.move_dir != 0`) and the magnet job
+//!   (`intent.gadget`), taken once.
+//! - the lock and the soft target of the [`Assist`] (copied in every step by
+//!   [`gather_player`]), what the shared block that acquires targets will
+//!   start from;
+//! - the energy store's level and whether the gun is overloaded, which the
+//!   fire policy (a pause while the gun cannot pay) reads.
+//!
+//! The gadget's state is the [`magnet`](AiBlackboard::magnet) every car
+//! has.
+//!
+//! # The manual-stick mask
+//!
+//! The stick is not an order but a mask: while a device pushes it,
+//!
+//! - what the brain would write to the car's movement is dropped
+//!   ([`masked`] with [`Channel::Movement`]; [`write_orders`]), the stick the
+//!   car's tree clears at the end of an action included;
+//! - the player's orders that drive end with
+//!   [`OrderOutcome::Cancelled`] ([`masks_movement`], [`cancel_on_manual`]);
+//! - aiming and firing go on.
+//!
+//! A device holding the gadget's button wins over the brain's gadget writes
+//! ([`Channel::Gadget`]), as it already wins over the assist's magnet job.
+//! A car that is dead or [`Inactive`] is written nothing at all.
+//!
+//! The mask applies to the brain's writes only. What the assist writes
+//! (`assist_drive`, the jobs) is as it was; `GoTo` ends on a manual stick by
+//! itself ([`crate::assist::goto`]).
+//!
+//! Not ported (nothing to port; the rule is new): the cancelled order does
+//! not stop what a block of the tree was doing; no tree runs for the player
+//! yet. When one does (step 5), a cancelled first order makes it think at
+//! once ([`AiBlackboard::interrupt_orders`]) and lets go of the magnet's
+//! button if the order held it, as a replaced order does.
+
+use bevy::prelude::*;
+use flatbt_bevy::prelude::BehaviorSystems;
+
+use super::{AiBlackboard, OrderEnded, OrderKind, OrderOutcome, OrderQueue, OrderResumed, OrderSource, OrderSystems, Orders};
+use crate::actions::Inactive;
+use crate::assist::Assist;
+use crate::controls::{IntentSystems, PlayerIntent};
+use crate::explosion::Health;
+use crate::gadget::GadgetSystems;
+use crate::weapon::PlayerEnergy;
+
+/// Marks the player's car while it has a blackboard (the Smart scheme is
+/// on). Everything that takes a blackboard for an AI car's leaves the cars
+/// with this out.
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct PlayerBrain;
+
+/// What the player's devices hold this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Manual {
+    /// A device pushes the stick (a key, a gamepad stick, a finger).
+    pub stick: bool,
+    /// A device holds the gadget's button.
+    pub gadget: bool,
+}
+
+/// What of the car's intent a write of the brain is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    /// The stick (`move_dir`).
+    Movement,
+    /// Where the gun aims.
+    Aim,
+    /// The trigger.
+    Fire,
+    /// The gadget's button, where it aims, its cancel.
+    Gadget,
+}
+
+/// The rule of the mask in one place: whether a write of the brain to
+/// `channel` is dropped while the devices hold `manual`. Movement goes to a
+/// hand on the stick, the gadget to a hand on its button; aiming and firing
+/// are never masked.
+pub fn masked(manual: Manual, channel: Channel) -> bool {
+    match channel {
+        Channel::Movement => manual.stick,
+        Channel::Gadget => manual.gadget,
+        Channel::Aim | Channel::Fire => false,
+    }
+}
+
+/// Whether a manual stick ends an order of this kind: the orders that drive
+/// ([`OrderKind::drives`]) are masked like any other write to the movement;
+/// `manual` is [`Manual::stick`].
+pub fn masks_movement(manual: bool, kind: OrderKind) -> bool {
+    kind.drives() && masked(Manual { stick: manual, gadget: false }, Channel::Movement)
+}
+
+/// What only the player's blackboard fills.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlayerView {
+    /// The devices, as [`note_manual_input`] saw them this frame.
+    pub manual: Manual,
+    /// The assist's lock ([`Assist::lock`]).
+    pub lock: Option<Entity>,
+    /// The assist's soft target ([`Assist::soft`]).
+    pub soft: Option<Entity>,
+    /// The energy store; `None` with no gun or accelerator to pay for.
+    pub energy: Option<EnergyView>,
+}
+
+/// What the store says ([`PlayerEnergy`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnergyView {
+    /// How full it is, 0 to 1.
+    pub level: f32,
+    /// A shot that could not be paid overloaded it: it is locked until it
+    /// is over half.
+    pub overloaded: bool,
+}
+
+/// The brain's flags the write needs, as the blackboard hands them over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flags {
+    /// The trigger pulled in a thinking pass.
+    pub pulled: bool,
+    /// An action ended and cleared the stick.
+    pub stick_cleared: bool,
+    /// The gadget is to be cancelled (an action ended badly, or a cargo
+    /// order was dropped while the button was held).
+    pub gadget_cancel: bool,
+}
+
+/// What a brain writes into the intent of the car a hand also drives: the
+/// car's `orders` of this step, less what `manual` masks. Pure; the AI cars'
+/// `carry_out` is the same where nothing is masked, but it owns the trigger
+/// (it lets it go), where here a trigger the brain does not pull is left to
+/// the devices and the assist: fire is only ever raised.
+pub fn write_orders(intent: &mut PlayerIntent, orders: &Orders, manual: Manual, flags: Flags) {
+    let mut written = *intent;
+    if orders.fire || flags.pulled {
+        written.fire = true;
+        written.fire_accurate = true;
+    }
+    if let Some(aim) = orders.aim_dir {
+        written.aim_dir = aim;
+    }
+    if !masked(manual, Channel::Movement) {
+        match orders.move_dir {
+            Some(m) => written.move_dir = m,
+            None if flags.stick_cleared => written.move_dir = Vec2::ZERO,
+            None => {}
+        }
+    }
+    if !masked(manual, Channel::Gadget) && (flags.gadget_cancel || orders.gadget.is_some() || orders.gadget_dir.is_some()) {
+        // The gadget's end clears the stick (`Control.ClearAxis`): not one a
+        // hand is pushing.
+        let stick = written.move_dir;
+        orders.write_gadget(&mut written, flags.gadget_cancel);
+        if masked(manual, Channel::Movement) {
+            written.move_dir = stick;
+        }
+    }
+    if written != *intent {
+        *intent = written;
+    }
+}
+
+/// In the assist's chain, before it writes anything: what the devices hold
+/// this frame, noted on the player's blackboard. The assist's own jobs
+/// overwrite the intent after this, so the fixed step could not tell a hand
+/// from them otherwise.
+pub fn note_manual_input(mut cars: Query<(&PlayerIntent, &mut AiBlackboard), With<PlayerBrain>>) {
+    for (intent, mut brain) in &mut cars {
+        let manual = Manual { stick: intent.move_dir != Vec2::ZERO, gadget: intent.gadget };
+        if brain.player.manual != manual {
+            // Nothing the tree reacts to.
+            brain.bypass_change_detection().player.manual = manual;
+        }
+    }
+}
+
+/// Copies what the player's blackboard has of the assist and the energy
+/// store into it, after the gather.
+#[allow(clippy::type_complexity)]
+pub fn gather_player(mut cars: Query<(&mut AiBlackboard, Option<&Assist>, Option<&PlayerEnergy>), With<PlayerBrain>>) {
+    for (mut brain, assist, energy) in &mut cars {
+        let view = PlayerView {
+            manual: brain.player.manual,
+            lock: assist.and_then(|a| a.lock),
+            soft: assist.and_then(|a| a.soft),
+            energy: energy.map(|e| EnergyView { level: e.0.current, overloaded: e.0.overloaded }),
+        };
+        if brain.player != view {
+            brain.bypass_change_detection().player = view;
+        }
+    }
+}
+
+/// While a hand is on the stick the player's orders that drive end
+/// [`OrderOutcome::Cancelled`] (`masks_movement`): those the player gave,
+/// whichever place they have in the queue. The map's orders to the car are
+/// left (they are masked in the write like everything else). When the order
+/// that was first goes, the tree is told to think at once, and a cargo
+/// order lets go of the magnet's button; an order that was suspended and is
+/// first now is resumed.
+#[allow(clippy::type_complexity)]
+pub fn cancel_on_manual(
+    mut cars: Query<(Entity, &mut OrderQueue, &mut AiBlackboard), With<PlayerBrain>>,
+    mut ended: MessageWriter<OrderEnded>,
+    mut resumed: MessageWriter<OrderResumed>,
+) {
+    for (car, mut queue, mut brain) in &mut cars {
+        let stick = brain.player.manual.stick;
+        if !stick {
+            continue;
+        }
+        let doomed: Vec<_> = queue
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.source == OrderSource::Player && masks_movement(stick, o.kind))
+            .map(|(at, o)| (at, o.id, o.kind))
+            .collect();
+        if doomed.is_empty() {
+            continue;
+        }
+        let brain = brain.bypass_change_detection();
+        for (at, id, kind) in doomed {
+            if queue.cancel(id).is_none() {
+                continue;
+            }
+            debug!("orders: {car:?} cancelled {id:?} by the stick");
+            ended.write(OrderEnded { car, id, outcome: OrderOutcome::Cancelled });
+            if at == 0 {
+                brain.interrupt_orders();
+                if kind.holds_gadget() {
+                    brain.release_gadget();
+                }
+            }
+        }
+        if queue.peek().is_some_and(|first| queue.is_suspended(first.id))
+            && let Some(id) = queue.take_resumed()
+        {
+            resumed.write(OrderResumed { car, id });
+        }
+        brain.order_queue = queue.clone();
+    }
+}
+
+/// `ai::carry_out`, for the player's car: what its brain wrote ([`Orders`],
+/// the blackboard's flags) goes into the intent through [`write_orders`].
+/// With no tree there are no orders and nothing is written: the intent is the
+/// devices' and the assist's.
+#[allow(clippy::type_complexity)]
+pub fn carry_out_player(mut cars: Query<(&mut PlayerIntent, Option<&Orders>, &Health, Has<Inactive>, &mut AiBlackboard), With<PlayerBrain>>) {
+    for (mut intent, orders, health, inactive, mut brain) in &mut cars {
+        let live = health.hp > 0 && !inactive;
+        let brain = brain.bypass_change_detection();
+        // The flags are the brain's for this step whatever happens to them.
+        let pulled = brain.take_trigger();
+        let stick_cleared = brain.take_stick_cleared();
+        if !live {
+            continue;
+        }
+        let gadget_cancel = brain.take_gadget_cancel() || brain.take_gadget_release(intent.gadget);
+        let flags = Flags { pulled, stick_cleared, gadget_cancel };
+        let mut written = *intent;
+        write_orders(&mut written, &orders.copied().unwrap_or_default(), brain.player.manual, flags);
+        // Not through `DerefMut` unless something changed.
+        if written != *intent {
+            *intent = written;
+        }
+    }
+}
+
+/// The player's brain's systems, to order against.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlayerBrainSystems;
+
+/// The fixed-step systems of the player's brain. [`note_manual_input`]
+/// belongs to the assist's chain in `PreUpdate`.
+pub struct PlayerBrainPlugin;
+
+impl Plugin for PlayerBrainPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            FixedUpdate,
+            (
+                // After the orders sent are applied, before the tree's copy
+                // of the queue is made into the gather's.
+                cancel_on_manual.after(OrderSystems).before(super::gather_blackboards),
+                gather_player.after(super::gather_blackboards).before(BehaviorSystems),
+                // The gadget reads the intent written this step.
+                carry_out_player.in_set(IntentSystems).after(BehaviorSystems).before(GadgetSystems),
+            )
+                .in_set(PlayerBrainSystems),
+        );
+    }
+}

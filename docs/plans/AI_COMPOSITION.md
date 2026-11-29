@@ -1,7 +1,8 @@
 # One brain for every car
 
-Status: agreed design; step 1 (the Orders API) and step 2 (priorities and
-preemption) are built. Supersedes the separate "assist"
+Status: agreed design; step 1 (the Orders API), step 2 (priorities and
+preemption) and step 3 (the player's blackboard and the manual-stick mask)
+are built. Supersedes the separate "assist"
 machinery of `docs/plans/SMART_CONTROLS.md` in the long run; the Smart
 scheme keeps working while it is moved over step by step.
 
@@ -39,8 +40,8 @@ when an order ended. The blocks do the driving.
   blackboard holding the copy the tree reads. Every order has an `OrderId`
   (from the `OrderIds` resource, taken by the sender); the brain answers
   `OrderEnded { car, id, outcome }` once for each order that leaves its queue:
-  `Done`, `Failed`, `Cleared`, `Gone`, and (step 2) `Superseded`; still to
-  come: `Cancelled` (the manual stick) and `TimedOut`. Orders
+  `Done`, `Failed`, `Cleared`, `Gone`, and (step 2) `Superseded`, (step 3) `Cancelled`
+  (the manual stick); still to come: `TimedOut`. Orders
   are not serialisable yet (they hold entities; an outer API will translate
   them to map ids at its edge, and is not a goal now).
 - **Composite orders**: an order may carry several things at once ("go
@@ -96,6 +97,50 @@ movement from every block is dropped and movement orders end (cancelled);
 aiming and firing go on. A device holding the gadget button wins over the
 brain's gadget writes. Death and `Inactive` stop everything, as now.
 
+## The player's brain
+
+Built in step 3 (`src/ai/player.rs`); what was decided:
+
+- **One marker.** `PlayerBrain` is on the `LocalPlayer` car while the Smart
+  scheme is on, with an `AiBlackboard` (both added and removed by
+  `assist::sync_assist` together with `Assist`; a car that has them and
+  loses `LocalPlayer` in a hand-over loses them; `set_control` removes the
+  marker with the blackboard). "Has a blackboard" no longer means "is an AI
+  car": `Without<PlayerBrain>` is on `carry_out`, `AIAdjustment`, `SetPath`
+  and `GrabCargoOrder`'s `ActionOnGrab`, and the flocking trees' `Mind`s skip
+  it (the player stays a `Mate` with no mind). The audit is in
+  `ARCHITECTURE.md`. The car gets no `Behavior`.
+- **What the blackboard adds** (`AiBlackboard::player`, `PlayerView`): `Manual`
+  (stick, gadget), the assist's `lock` and `soft`, and the energy store's
+  `level` and `overloaded`. The magnet state is the one every car has. No
+  more: nothing speculative.
+- **Manual is noted before the assist writes.** The devices write the intent
+  afresh each frame and the assist writes over it, so `note_manual_input`
+  runs between them in the assist's chain: stick = `move_dir != 0` (the test
+  `GoTo` made for itself), gadget = `intent.gadget` (the magnet job's).
+- **One rule.** `masked(manual, Channel)` (movement: a hand on the stick;
+  gadget: a hand on its button; aim and fire: never) and
+  `masks_movement(manual, kind)` (a manual stick masks the orders that
+  `OrderKind::drives`: `Move`, `MoveCargo`, `PressButton`; not `GrabCargo`).
+  The write path (`carry_out_player`, over the pure `write_orders`) uses the
+  first, `cancel_on_manual` the second. Under a hand the stick the tree
+  clears at the end of an action (and the stick a gadget end clears) is not
+  cleared either. The brain only ever raises the trigger for the player (the
+  devices and the assist own its release; an AI car's `carry_out` owns its
+  own).
+- **Cancel** ends only `OrderSource::Player` orders (the player's own taps);
+  a map's order to the player's car is masked in the write but not ended.
+  `OrderOutcome::Cancelled` for each; a cancelled first order interrupts the
+  tree (think at once) and releases the magnet's button if it was a cargo
+  order; an order that was suspended and is first now gets `OrderResumed`.
+- **No tree, so no writes**: with no `Orders` on the car `carry_out_player`
+  writes nothing, and the intent is the devices' and the assist's, as before.
+  The gather treats the player's blackboard as running, so it thinks on the
+  0.25 s period rather than every step (with no tree, nothing else would
+  stop it casting sight lines to every enemy in range each step).
+- A GoTo, grab or boost that moves to the brain in step 5 should keep its
+  own `manual` test off `PlayerView::manual`.
+
 ## Autonomy
 
 | Car | Autonomy | With no order |
@@ -116,7 +161,7 @@ queue and the API, and can adopt the rest later.
    behaviour unchanged.
 2. Priorities and preemption (suspend / drop), `OrderSuspended` /
    `OrderResumed`; a preempted gadget action is cancelled. **Built.**
-3. The player's blackboard and the manual-stick mask.
+3. The player's blackboard and the manual-stick mask. **Built.**
 4. Shared blocks for acquiring a target, aiming and firing (`FirePolicy`),
    taken out of `assist_drive` and the AI's fire nodes.
 5. The player's GoTo as an order through the brain; then grab and drop;
