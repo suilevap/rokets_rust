@@ -99,6 +99,8 @@ pub mod view;
 use avian2d::prelude::{Collider, LinearVelocity, Position, Sensor};
 use bevy::prelude::*;
 
+use crate::ai::player::note_manual_input;
+use crate::ai::{AiBlackboard, PlayerBrain};
 use crate::car::CarRadius;
 use crate::car::control::{AutoAimVisible, Team};
 use crate::controls::{DeviceSystems, LocalPlayer, NoInput, PlayerIntent, reach};
@@ -221,7 +223,7 @@ impl Plugin for AssistPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Tapped>().add_message::<Commanded>().add_systems(
             PreUpdate,
-            (sync_assist, resolve_taps, apply_commands, assist_drive, magnet::assist_cargo, boost::assist_boost, goto::assist_goto)
+            (sync_assist, note_manual_input, resolve_taps, apply_commands, assist_drive, magnet::assist_cargo, boost::assist_boost, goto::assist_goto)
                 .chain()
                 .in_set(AssistSystems)
                 .after(DeviceSystems)
@@ -272,13 +274,20 @@ fn is_enemy(team: &Team, other: &Team, health: &Health) -> bool {
 /// Adds the [`Assist`] to the player's car in the Smart scheme and takes
 /// it away otherwise; keeps its two options as the settings have them.
 /// Without [`Settings`] the scheme is Classic.
+///
+/// The car also has a brain while the scheme is Smart: [`PlayerBrain`] and an
+/// [`AiBlackboard`] (`docs/plans/AI_COMPOSITION.md`, step 3), gone with the
+/// scheme (its orders `Cleared`). A car that had them and is not the player's
+/// any more (a hand-over) loses them too.
+#[allow(clippy::type_complexity)]
 pub fn sync_assist(
     mut commands: Commands,
     settings: Option<Res<Settings>>,
-    mut players: Query<(Entity, Option<&mut Assist>), With<LocalPlayer>>,
+    mut players: Query<(Entity, Option<&mut Assist>, Has<PlayerBrain>), With<LocalPlayer>>,
+    former: Query<Entity, (With<PlayerBrain>, Without<LocalPlayer>)>,
 ) {
     let smart = settings.as_ref().is_some_and(|s| s.control_scheme.in_effect() == ControlScheme::Smart);
-    for (car, assist) in &mut players {
+    for (car, assist, brain) in &mut players {
         match (assist, smart) {
             (None, true) => {
                 commands.entity(car).insert(assist_from(settings.as_deref()));
@@ -297,7 +306,23 @@ pub fn sync_assist(
             }
             (None, false) => {}
         }
+        match (brain, smart) {
+            (false, true) => {
+                commands.entity(car).insert((PlayerBrain, AiBlackboard::new(car.to_bits())));
+            }
+            (true, false) => drop_brain(&mut commands, car),
+            _ => {}
+        }
     }
+    for car in &former {
+        drop_brain(&mut commands, car);
+    }
+}
+
+/// The player's car without its brain: the marker, the blackboard and the
+/// orders it was given.
+fn drop_brain(commands: &mut Commands, car: Entity) {
+    commands.entity(car).remove::<(PlayerBrain, AiBlackboard)>().queue(crate::ai::order_queue::forget_orders);
 }
 
 fn assist_from(settings: Option<&Settings>) -> Assist {

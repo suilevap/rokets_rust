@@ -19,6 +19,7 @@
 //! | [`blackboard`] | [`AiBlackboard`]: what the trees read and write | `AiBlackboard` |
 //! | [`nodes`] | the shared nodes: `timer` (`ThinkTimer`), `while_target_alive`, `All`, `Optional`, `FindNearestEnemy`, `FireToTarget`, `MoveBase`, `MoveToPoint`, `FollowBy`, … | `BTLib`, `BTActions/*` |
 //! | [`trees`] | the trees put together from them: `TurretAi`, `ChaserAi`, `FollowPathAi`, `AttackerAiVer2`, `ZombieFlocking`, `HammerAi`, … and their subtrees | `BTActionFactory` |
+//! | [`player`] | the player's car in the brain while the Smart scheme is on: [`PlayerBrain`], its blackboard's [`PlayerView`], the manual-stick mask ([`player::masks_movement`], [`player::write_orders`]) and `OrderOutcome::Cancelled`; no tree, nothing drives the car through it yet | (new) |
 //! | [`order_queue`] | the Orders API: [`GiveOrder`] (with an [`OrderMode`], priorities by [`OrderSource`], preemption: [`OrderSuspended`], [`OrderResumed`]), [`ClearOrders`], [`OrderEnded`], the [`OrderQueue`] component, the map's order actions (`MoveOrder`, `AIClearOrders`) | `OrdersManager`, `ActionRunner.MoveOrderRun`, `AIClearOrdersRun` |
 //! | [`navigation`] | [`Navigation`]: the map's navigation graph ([`crate::map::nav`]) as a resource, `SetPath`, `--nav` | `MapManager._navigation`, `ActionRunner.SetPathRun` |
 //! | [`fire`] | `AlwaysShoot`, `ShootPattern`: plain controls, not trees | `AiSimpleControl`, `PeriodicFireControl` |
@@ -179,6 +180,7 @@ pub mod navigation;
 pub mod nodes;
 pub mod order_queue;
 pub mod orders;
+pub mod player;
 pub mod trees;
 
 use avian2d::prelude::*;
@@ -207,6 +209,7 @@ pub use order_queue::{
     OrderResumed, OrderSource, OrderSuspended, OrderSystems,
 };
 pub use orders::{GadgetButton, Orders};
+pub use player::{Manual, PlayerBrain, PlayerView};
 
 pub struct AiPlugin;
 
@@ -241,10 +244,15 @@ impl Plugin for AiPlugin {
                 .in_schedule(FixedUpdate)
                 .tick_mode(tick_mode),
             order_queue::OrdersPlugin,
+            player::PlayerBrainPlugin,
         ))
         .configure_sets(
             FixedUpdate,
             BehaviorSystems.before(crate::car::drive_cars).run_if(in_state(GameState::Playing)).run_if(stepping),
+        )
+        .configure_sets(
+            FixedUpdate,
+            player::PlayerBrainSystems.before(crate::car::drive_cars).run_if(in_state(GameState::Playing)).run_if(stepping),
         )
         .add_systems(
             FixedUpdate,
@@ -278,7 +286,7 @@ impl Plugin for AiPlugin {
 pub fn set_control(car: &mut EntityCommands, control: &str, seed: u64) {
     // A new control starts with no orders (`AIBTBaseControl.Init`).
     car.queue(order_queue::forget_orders);
-    car.remove::<(AiBlackboard, AlwaysShoot, ShootPattern)>()
+    car.remove::<(AiBlackboard, AlwaysShoot, ShootPattern, PlayerBrain)>()
         .stop_behavior(trees::turret_ai)
         .stop_behavior(trees::chaser_ai)
         .stop_behavior(trees::follow_path_ai)
@@ -449,7 +457,7 @@ fn stepping(time: Res<Time>, physics: Res<Time<Physics>>) -> bool {
 /// blackboard reads of the world into it, and decides how its tree is
 /// entered ([`AiBlackboard::gather`]).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn gather_blackboards(
+pub fn gather_blackboards(
     time: Res<Time>,
     physics: Res<Time<Physics>>,
     map: Res<LoadedMap>,
@@ -475,6 +483,7 @@ fn gather_blackboards(
         Option<&MapId>,
     )>,
     variables: Res<crate::actions::variables::Variables>,
+    players: Query<(), With<PlayerBrain>>,
     navigation: Option<Res<Navigation>>,
     terrain: Option<Res<SharedTerrain>>,
     mut foes: Local<Vec<Foe>>,
@@ -498,8 +507,11 @@ fn gather_blackboards(
     mates.clear();
     if brains.iter().any(|b| b.1.watch_friends) {
         let local = |e: Entity| cars.get(e).is_ok_and(|c| c.8);
+        // The player's car has a blackboard but no mind: to the trees it is
+        // the friend it was before ([`PlayerBrain`]).
         let minds: Vec<(Entity, Mind)> = brains
             .iter()
+            .filter(|b| !players.contains(b.0))
             .map(|b| {
                 let mind = b.1.mind();
                 (b.0, Mind { leader_local: mind.leader.is_some_and(local), ..mind })
@@ -563,7 +575,9 @@ fn gather_blackboards(
         // `GetTargetFromVariables`: the car its own `Target` variable names.
         let named = id.and_then(|id| variables.get(crate::actions::variables::Owner::Item(id.0), TARGET_VARIABLE));
         blackboard.variable_target = named.and_then(|t| cars.iter().find(|c| c.9.is_some_and(|m| m.0 == t)).map(|c| c.0));
-        blackboard.gather(dt, running, body, &foes, &blocked);
+        // The player's car has no tree to be running: it is thought over on
+        // the period like a car whose tree runs, not every step.
+        blackboard.gather(dt, running || players.contains(own), body, &foes, &blocked);
         blackboard.gun_ready = weapon.is_some_and(Weapon::can_shoot);
         if blackboard.watch_friends {
             blackboard.gather_mates(own, &mates);
@@ -577,7 +591,7 @@ fn gather_blackboards(
 /// `Removed`: it is not in the list), what is on the rope, what the magnet
 /// would grab.
 #[allow(clippy::type_complexity)]
-fn gather_things(
+pub fn gather_things(
     mut brains: Query<(&mut AiBlackboard, Option<&Magnet>)>,
     things: Query<(&Position, Option<&CarRadius>, Option<&Collider>, Option<&Button>)>,
 ) {
@@ -608,9 +622,10 @@ fn gather_things(
 
 /// `AIBTBaseControl.UpdateControl`, its second half: writes the act of each
 /// tree into the car's intent. A car whose tree ended this step has no act and
-/// writes nothing (its trigger is let go).
+/// writes nothing (its trigger is let go). Not the player's car
+/// ([`PlayerBrain`]): [`player::carry_out_player`] writes its intent.
 #[allow(clippy::type_complexity)]
-fn carry_out(mut brains: Query<(&mut PlayerIntent, Option<&Orders>, &Health, Has<Inactive>, &mut AiBlackboard)>) {
+pub fn carry_out(mut brains: Query<(&mut PlayerIntent, Option<&Orders>, &Health, Has<Inactive>, &mut AiBlackboard), Without<PlayerBrain>>) {
     for (mut intent, orders, health, inactive, mut blackboard) in &mut brains {
         // `ControlableEntity.Update`: nothing for a car that is inactive
         // or dead.

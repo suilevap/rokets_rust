@@ -63,9 +63,10 @@
 //!   message for the attempt, and an `Infinite` one is only ever `Cleared`),
 //!   `Cleared` (by [`ClearOrders`], or by `SetControl`, which starts the new
 //!   control with none), `Gone` (the car despawned with the order queued,
-//!   or was not there when it was given) and `Superseded` (dropped by a later
-//!   [`OrderMode::Replace`] of the same source). Still to come: `Cancelled`
-//!   (the manual stick) and `TimedOut`.
+//!   or was not there when it was given), `Superseded` (dropped by a later
+//!   [`OrderMode::Replace`] of the same source) and `Cancelled` (the player
+//!   took the stick: their orders that drive end, see
+//!   [`player`](super::player)). Still to come: `TimedOut`.
 //!
 //! # Priorities and preemption
 //!
@@ -189,6 +190,7 @@ use crate::content::xna::XVec2;
 use crate::game::LoadedMap;
 
 use super::blackboard::AiBlackboard;
+use super::player::PlayerBrain;
 
 /// Names an order for the whole game: unique, and increasing in the order
 /// the ids were taken ([`OrderIds`]). A sender keeps it to recognise the
@@ -276,6 +278,15 @@ impl OrderKind {
     /// cargo orders).
     pub fn holds_gadget(&self) -> bool {
         matches!(self, OrderKind::MoveCargo { .. } | OrderKind::GrabCargo { .. })
+    }
+
+    /// Whether carrying the order out drives the car (writes its stick):
+    /// `Move`, `MoveCargo` (it tows the cargo to the place) and `PressButton`
+    /// (it drives onto the button). `GrabCargo` works the magnet only. A
+    /// player's manual stick ends the orders that drive
+    /// ([`masks_movement`](super::player::masks_movement)).
+    pub fn drives(&self) -> bool {
+        !matches!(self, OrderKind::GrabCargo { .. })
     }
 
     /// The entity the order is about (the cargo, the button): what the
@@ -421,6 +432,15 @@ impl OrderQueue {
         }
     }
 
+    /// The order called `id` taken off the queue whatever its removal rule
+    /// says (`None` for none such): it is not done and will not be tried
+    /// again.
+    pub fn cancel(&mut self, id: OrderId) -> Option<Order> {
+        let at = self.queue.iter().position(|o| o.id == id)?;
+        self.suspended.retain(|s| *s != id);
+        self.queue.remove(at)
+    }
+
     /// `Clear`: every order forgotten, and given back.
     pub fn clear(&mut self) -> Vec<Order> {
         self.suspended.clear();
@@ -498,6 +518,9 @@ pub enum OrderOutcome {
     Gone,
     /// Dropped by a later [`OrderMode::Replace`] of the same source.
     Superseded,
+    /// The player steered by hand: an order of theirs that drives (see
+    /// [`OrderKind::drives`]) ended with it (`ai::player`).
+    Cancelled,
 }
 
 /// The answer to a [`GiveOrder`]: order `id` of `car` has left its queue,
@@ -771,7 +794,7 @@ fn grab_cargo_order(
     In(run): In<Run<GrabCargoOrder>>,
     ids: MapIds,
     cars: Query<(), With<Team>>,
-    mut brains: Query<&mut AiBlackboard>,
+    mut brains: Query<&mut AiBlackboard, Without<PlayerBrain>>,
     mut orders: OrderGiver,
 ) -> bool {
     let (car, cargo) = (ids.entity(run.target(run.data.item_id)), ids.entity(run.target(run.data.cargo_item_id)));

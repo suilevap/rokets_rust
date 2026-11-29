@@ -42,7 +42,7 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::prelude::*;
 
 use crate::actions::{AddMapAction, MapIds, Run};
-use crate::ai::AiBlackboard;
+use crate::ai::{AiBlackboard, PlayerBrain};
 use crate::content::actions::defs::{ChangeAreaWeight, PathType, SetPath};
 use crate::game::{GameState, LoadedMap, MapEntity};
 use crate::map::grid::MapGrid;
@@ -156,7 +156,7 @@ fn draw_graph(
 /// `ActionRunner.SetPathRun`: the path goes to the car's behaviour tree, if it
 /// has one; any other target is left as it was. `Type` says which: `Path`
 /// (followed) or `Patrol`.
-fn set_path(In(run): In<Run<SetPath>>, ids: MapIds, map: Res<LoadedMap>, mut brains: Query<&mut AiBlackboard>) -> bool {
+fn set_path(In(run): In<Run<SetPath>>, ids: MapIds, map: Res<LoadedMap>, mut brains: Query<&mut AiBlackboard, Without<PlayerBrain>>) -> bool {
     if let Some(e) = ids.entity(run.target(run.data.item_id))
         && let Ok(mut blackboard) = brains.get_mut(e)
     {

@@ -53,7 +53,7 @@ use bevy::prelude::*;
 use super::{AddMapAction, MapIds, Run};
 use crate::car::control::{LocalDevice, Team, control_kind};
 use crate::sound::CarSounds;
-use crate::ai::AiBlackboard;
+use crate::ai::{AiBlackboard, PlayerBrain};
 use crate::car::control::AutoAimVisible;
 use crate::content::actions::defs::{AIAdjustment, BoolSetterType, ControlType, SetControl};
 use crate::car::simple::SimpleDrive;
@@ -181,7 +181,7 @@ fn ai_adjustment(
     In(run): In<Run<AIAdjustment>>,
     ids: MapIds,
     cars: Cars,
-    mut blackboards: Query<&mut AiBlackboard>,
+    mut blackboards: Query<&mut AiBlackboard, Without<PlayerBrain>>,
     mut guns: Query<&mut Weapon>,
     mut commands: Commands,
 ) -> bool {
