@@ -19,7 +19,7 @@
 //! | [`blackboard`] | [`AiBlackboard`]: what the trees read and write | `AiBlackboard` |
 //! | [`nodes`] | the shared nodes: `timer` (`ThinkTimer`), `while_target_alive`, `All`, `Optional`, `FindNearestEnemy`, `FireToTarget`, `MoveBase`, `MoveToPoint`, `FollowBy`, … | `BTLib`, `BTActions/*` |
 //! | [`trees`] | the trees put together from them: `TurretAi`, `ChaserAi`, `FollowPathAi`, `AttackerAiVer2`, `ZombieFlocking`, `HammerAi`, … and their subtrees | `BTActionFactory` |
-//! | [`order_queue`] | the Orders API: [`GiveOrder`], [`ClearOrders`], [`OrderEnded`], the [`OrderQueue`] component, the map's order actions (`MoveOrder`, `AIClearOrders`) | `OrdersManager`, `ActionRunner.MoveOrderRun`, `AIClearOrdersRun` |
+//! | [`order_queue`] | the Orders API: [`GiveOrder`] (with an [`OrderMode`], priorities by [`OrderSource`], preemption: [`OrderSuspended`], [`OrderResumed`]), [`ClearOrders`], [`OrderEnded`], the [`OrderQueue`] component, the map's order actions (`MoveOrder`, `AIClearOrders`) | `OrdersManager`, `ActionRunner.MoveOrderRun`, `AIClearOrdersRun` |
 //! | [`navigation`] | [`Navigation`]: the map's navigation graph ([`crate::map::nav`]) as a resource, `SetPath`, `--nav` | `MapManager._navigation`, `ActionRunner.SetPathRun` |
 //! | [`fire`] | `AlwaysShoot`, `ShootPattern`: plain controls, not trees | `AiSimpleControl`, `PeriodicFireControl` |
 //!
@@ -203,7 +203,8 @@ pub use fire::{AlwaysShoot, ShootPattern};
 pub use blackboard::{AiBlackboard, Alert, Body, Effect, Foe, Gun, MagnetState, Mate, Mind, Thing};
 pub use navigation::{Navigation, SharedTerrain};
 pub use order_queue::{
-    ClearOrders, GiveOrder, Order, OrderCommand, OrderEnded, OrderGiver, OrderId, OrderIds, OrderKind, OrderOutcome, OrderQueue, OrderSource,
+    ClearOrders, GiveOrder, Given, Order, OrderCommand, OrderEnded, OrderGiver, OrderId, OrderIds, OrderKind, OrderMode, OrderOutcome, OrderQueue,
+    OrderResumed, OrderSource, OrderSuspended, OrderSystems,
 };
 pub use orders::{GadgetButton, Orders};
 
@@ -636,7 +637,10 @@ fn carry_out(mut brains: Query<(&mut PlayerIntent, Option<&Orders>, &Health, Has
         }
         // The gadget's button, as C#'s `Fire` flags (`Orders::write_gadget`).
         if health.hp > 0 && !inactive {
-            let cancel = blackboard.bypass_change_detection().take_gadget_cancel();
+            let brain = blackboard.bypass_change_detection();
+            // A gadget order dropped while the button is held lets go of it.
+            let (cancel, release) = (brain.take_gadget_cancel(), brain.take_gadget_release(intent.gadget));
+            let cancel = cancel || release;
             if cancel || orders.gadget.is_some() || orders.gadget_dir.is_some() {
                 let mut written = *intent;
                 orders.write_gadget(&mut written, cancel);

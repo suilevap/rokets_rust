@@ -46,8 +46,9 @@
 //!
 //! - [`OrderCommand`] is the message senders write: [`GiveOrder`] (`car`,
 //!   what ([`OrderKind`]), when it is dropped ([`OrderType`], C#'s
-//!   `OrderRemoveCondition`), who gave it ([`OrderSource`]) and its
-//!   [`OrderId`]) or [`ClearOrders`] (`AIClearOrders`). They are one enum,
+//!   `OrderRemoveCondition`), who gave it ([`OrderSource`]), its
+//!   [`OrderId`] and how it is queued ([`OrderMode`])) or [`ClearOrders`]
+//!   (`AIClearOrders`). They are one enum,
 //!   not two messages, because a clear and a give in the same step (a map
 //!   sequence: forget, then go there) must be applied in the order they were
 //!   sent. The id is the sender's: it takes one from the [`OrderIds`]
@@ -61,8 +62,45 @@
 //!   order that fails stays and is tried again at the next think, with no
 //!   message for the attempt, and an `Infinite` one is only ever `Cleared`),
 //!   `Cleared` (by [`ClearOrders`], or by `SetControl`, which starts the new
-//!   control with none) and `Gone` (the car despawned with the order queued,
-//!   or was not there when it was given).
+//!   control with none), `Gone` (the car despawned with the order queued,
+//!   or was not there when it was given) and `Superseded` (dropped by a later
+//!   [`OrderMode::Replace`] of the same source). Still to come: `Cancelled`
+//!   (the manual stick) and `TimedOut`.
+//!
+//! # Priorities and preemption
+//!
+//! The queue is kept ordered by [`OrderSource::priority`] (`Planner` <
+//! `Map` < `Llm` < `Player`), the higher first, first come first served
+//! within one. [`OrderMode::Queue`] puts an order after the orders of its own
+//! priority and above (with the map's orders only, last: the old queue), so
+//! a map's orders behave as they did. [`OrderMode::Replace`] first drops the
+//! orders of its own source (each `Superseded`): a source that has one
+//! current order, the player's taps, gives its orders so.
+//!
+//! When a given order goes before the first one (the order being carried out,
+//! or about to be) that one is **suspended**: it stays queued, its removal rule
+//! is not applied and no `OrderEnded` is sent, but [`OrderSuspended`] is
+//! (`car`, `id`). The tree carries out the new first order, and when the
+//! suspended one is first again (the orders before it ended or were
+//! dropped) [`OrderResumed`] is sent and its subtree starts from scratch,
+//! planned from where the car is. A suspended order that is cleared or
+//! superseded ends as those say.
+//!
+//! The two ways the tree finds out are in the blackboard
+//! ([`AiBlackboard::interrupt_orders`]): `OrderQueue::give` says whether the
+//! first order was displaced (suspended, or superseded by a `Replace`) or the
+//! mode was `Replace`, and `apply_orders` then notes it on the car's
+//! blackboard. The next gather makes the tree think at once (instead of up
+//! to [`THINK_PERIOD`](super::blackboard::THINK_PERIOD) later) and marks the
+//! tick, so that [`ExecuteOrders`](super::nodes::ExecuteOrders), which finds
+//! its order is no longer first, drops it (its subtree, and the magnet's
+//! button if a cargo order held it) and starts the first one in the same
+//! pass: see that node for the abort. Only a displaced first order or a
+//! `Replace` does this; a map's orders think when they always did, and
+//! [`ClearOrders`] clears every order of every source, as before, without
+//! interrupting the tree. A clear of one source only (an LLM withdrawing its
+//! orders, say) is not there: nothing needs it yet, and it would be another
+//! variant of [`OrderCommand`].
 //!
 //! Both messages are read in `FixedUpdate` (the map's actions write them in
 //! the fixed step too); a sender in `Update` should know that Bevy keeps a
@@ -118,11 +156,11 @@
 //! order was given (C# held the objects), whatever becomes of them: one that
 //! is gone by the order's turn is `Removed` to the tree, which fails.
 //!
-//! Timing is as it was: a new order does not make the tree think at once
-//! (the plan's risk; it matters when a tree is running something else, as a
-//! player's tap will), the tree sees it at its next thought, up to
+//! Timing is as it was for the map's orders: a new order does not make the
+//! tree think at once, the tree sees it at its next thought, up to
 //! [`THINK_PERIOD`](super::blackboard::THINK_PERIOD) later, or at once when
-//! nothing runs.
+//! nothing runs. Only a preempting order or a `Replace` forces the think (see
+//! Priorities).
 //!
 //! Not ported: `MoveOrder`'s `DEBUG` build, which went by
 //! `CustomAi.SmartMoveToPos` (an experiment of 2017 that first opens a
@@ -172,9 +210,9 @@ impl OrderIds {
     }
 }
 
-/// Who gave an order. The map's scripts are the only source that exists;
-/// the others are named for what `docs/plans/AI_COMPOSITION.md` plans (the
-/// priorities between them are its step 2).
+/// Who gave an order. The map's scripts are the only source that gives
+/// orders so far; the others are named for what `docs/plans/AI_COMPOSITION.md`
+/// plans. The source decides the order's [`priority`](Self::priority).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OrderSource {
     /// The map's actions (`MoveOrder`, …).
@@ -185,6 +223,37 @@ pub enum OrderSource {
     Planner,
     /// An LLM on top.
     Llm,
+}
+
+impl OrderSource {
+    /// How much an order of this source counts, low to high: `Planner` (an AI
+    /// player's own goals, which anything overrides), `Map` (a script's
+    /// orders), `Llm`, `Player` (what the player taps goes before all). An
+    /// order goes before every queued order of a lower priority and after
+    /// those of its own and higher ([`OrderQueue`]); when that puts it before
+    /// the order being carried out, that one is suspended.
+    pub fn priority(self) -> u8 {
+        match self {
+            OrderSource::Planner => 0,
+            OrderSource::Map => 1,
+            OrderSource::Llm => 2,
+            OrderSource::Player => 3,
+        }
+    }
+}
+
+/// How a [`GiveOrder`] goes into the queue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OrderMode {
+    /// After the orders of its own priority and above, before the lower ones
+    /// (`OrdersManager.EnqueueOrder`, with only the map's orders: last).
+    #[default]
+    Queue,
+    /// The orders of the same source still queued are dropped first, each
+    /// told [`OrderOutcome::Superseded`]: that source has one current order.
+    /// A player's tap is given so. The tree thinks at once (see the module's
+    /// doc), also when there was nothing to drop.
+    Replace,
 }
 
 /// What an order asks (`OrdersManager.Order.Node`, the tree the order action
@@ -203,6 +272,12 @@ pub enum OrderKind {
 }
 
 impl OrderKind {
+    /// Whether carrying the order out can hold the magnet's button (the
+    /// cargo orders).
+    pub fn holds_gadget(&self) -> bool {
+        matches!(self, OrderKind::MoveCargo { .. } | OrderKind::GrabCargo { .. })
+    }
+
     /// The entity the order is about (the cargo, the button): what the
     /// gather keeps an eye on for the tree.
     pub fn subject(&self) -> Option<Entity> {
@@ -232,13 +307,82 @@ pub struct Order {
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 #[component(on_remove = report_gone)]
 pub struct OrderQueue {
+    /// Ordered by [`OrderSource::priority`], high first, first come first
+    /// within one.
     queue: VecDeque<Order>,
+    /// The orders that were first, were displaced by a higher one and still
+    /// wait: [`OrderResumed`] is told when one is first again.
+    suspended: Vec<OrderId>,
+}
+
+/// What [`OrderQueue::give`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Given {
+    /// The orders [`OrderMode::Replace`] dropped, to be told
+    /// [`OrderOutcome::Superseded`].
+    pub superseded: Vec<Order>,
+    /// The order that was first and now waits behind the new one.
+    pub suspended: Option<OrderId>,
+    /// Whether the car's tree is to drop what it is doing and think at once:
+    /// the first order was displaced (suspended or superseded), or the mode
+    /// was `Replace`.
+    pub interrupts: bool,
 }
 
 impl OrderQueue {
-    /// `EnqueueOrder`: the order goes last.
+    /// `EnqueueOrder`: the order goes after those of its own priority and
+    /// above, before the lower ones (last, with only one source). No
+    /// preemption is noted: [`give`](Self::give) does that.
     pub fn enqueue(&mut self, id: OrderId, kind: OrderKind, removal: OrderType, source: OrderSource) {
-        self.queue.push_back(Order { kind, removal, id, source });
+        self.insert(Order { kind, removal, id, source });
+    }
+
+    fn insert(&mut self, order: Order) {
+        let at = self.queue.iter().position(|o| o.source.priority() < order.source.priority()).unwrap_or(self.queue.len());
+        self.queue.insert(at, order);
+    }
+
+    /// Gives `order` as `mode` says, and reports what that did to the order
+    /// carried out (the first): it is **suspended** when the new order goes
+    /// before it (it stays queued and is not ended), or **superseded** when
+    /// `Replace` dropped it.
+    pub fn give(&mut self, order: Order, mode: OrderMode) -> Given {
+        let before = self.queue.front().map(|o| o.id);
+        let mut given = Given { interrupts: mode == OrderMode::Replace, ..Given::default() };
+        if mode == OrderMode::Replace {
+            let all: Vec<Order> = self.queue.drain(..).collect();
+            let (gone, kept): (Vec<Order>, Vec<Order>) = all.into_iter().partition(|o| o.source == order.source);
+            self.queue = kept.into();
+            given.superseded = gone;
+            self.suspended.retain(|id| self.queue.iter().any(|o| o.id == *id));
+        }
+        self.insert(order);
+        if let Some(before) = before
+            && self.queue.front().map(|o| o.id) != Some(before)
+        {
+            given.interrupts = true;
+            if self.queue.iter().any(|o| o.id == before) {
+                given.suspended = Some(before);
+                if !self.suspended.contains(&before) {
+                    self.suspended.push(before);
+                }
+            }
+        }
+        given
+    }
+
+    /// Whether `id` was displaced from the first place and has not been first
+    /// since.
+    pub fn is_suspended(&self, id: OrderId) -> bool {
+        self.suspended.contains(&id)
+    }
+
+    /// The first order, if it is one that was suspended: it is no longer, and
+    /// is returned (it is resumed).
+    pub fn take_resumed(&mut self) -> Option<OrderId> {
+        let first = self.queue.front()?.id;
+        let at = self.suspended.iter().position(|id| *id == first)?;
+        Some(self.suspended.remove(at))
     }
 
     /// `PeekOrder`: the order to carry out, if any.
@@ -269,11 +413,17 @@ impl OrderQueue {
             OrderType::RemoveOnSuccess => ok,
             OrderType::Infinite => false,
         };
-        if drop { self.queue.remove(at) } else { None }
+        if drop {
+            self.suspended.retain(|s| *s != id);
+            self.queue.remove(at)
+        } else {
+            None
+        }
     }
 
     /// `Clear`: every order forgotten, and given back.
     pub fn clear(&mut self) -> Vec<Order> {
+        self.suspended.clear();
         self.queue.drain(..).collect()
     }
 
@@ -287,8 +437,9 @@ impl OrderQueue {
     }
 }
 
-/// Gives `order` to a car: queued last on its [`OrderQueue`]. The car may
-/// have no tree yet.
+/// Gives `order` to a car: put on its [`OrderQueue`] as `mode` says (by
+/// default after the orders of its own priority and above). The car may have
+/// no tree yet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GiveOrder {
     pub car: Entity,
@@ -298,6 +449,14 @@ pub struct GiveOrder {
     pub source: OrderSource,
     /// Taken from [`OrderIds`] by the sender.
     pub id: OrderId,
+    pub mode: OrderMode,
+}
+
+impl GiveOrder {
+    /// The order as the queue holds it.
+    fn order(&self) -> Order {
+        Order { kind: self.order, removal: self.removal, id: self.id, source: self.source }
+    }
 }
 
 /// `AIClearOrders`: every order of `car` forgotten (each ends `Cleared`).
@@ -337,6 +496,8 @@ pub enum OrderOutcome {
     Cleared,
     /// The car is gone.
     Gone,
+    /// Dropped by a later [`OrderMode::Replace`] of the same source.
+    Superseded,
 }
 
 /// The answer to a [`GiveOrder`]: order `id` of `car` has left its queue,
@@ -348,6 +509,23 @@ pub struct OrderEnded {
     pub outcome: OrderOutcome,
 }
 
+/// Order `id` of `car` was the first and waits now: a higher order goes
+/// before it. It stays queued, is not ended, and starts from scratch when it
+/// is first again ([`OrderResumed`]).
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrderSuspended {
+    pub car: Entity,
+    pub id: OrderId,
+}
+
+/// Order `id` of `car`, which was suspended, is the first again (the orders
+/// before it ended or were dropped); the tree carries it out afresh.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrderResumed {
+    pub car: Entity,
+    pub id: OrderId,
+}
+
 /// What a system needs to give orders: the ids and the messages.
 #[derive(SystemParam)]
 pub struct OrderGiver<'w> {
@@ -356,10 +534,16 @@ pub struct OrderGiver<'w> {
 }
 
 impl OrderGiver<'_> {
-    /// Gives `order` to `car`; the id to look for in [`OrderEnded`].
+    /// Gives `order` to `car`, queued ([`OrderMode::Queue`]); the id to look
+    /// for in [`OrderEnded`].
     pub fn give(&mut self, car: Entity, order: OrderKind, removal: OrderType, source: OrderSource) -> OrderId {
+        self.give_as(car, order, removal, source, OrderMode::Queue)
+    }
+
+    /// [`give`](Self::give) with a mode.
+    pub fn give_as(&mut self, car: Entity, order: OrderKind, removal: OrderType, source: OrderSource, mode: OrderMode) -> OrderId {
         let id = self.ids.allocate();
-        self.commands.write(GiveOrder { car, order, removal, source, id }.into());
+        self.commands.write(GiveOrder { car, order, removal, source, id, mode }.into());
         id
     }
 
@@ -397,6 +581,12 @@ pub fn forget_orders(mut car: EntityWorldMut) {
     }
 }
 
+/// Where the orders sent are applied to the cars' queues
+/// (`FixedUpdate`, before the gather). Something that works on the cars'
+/// blackboards in the same step goes after it.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OrderSystems;
+
 /// The orders API and the map actions that use it.
 pub struct OrdersPlugin;
 
@@ -405,6 +595,8 @@ impl Plugin for OrdersPlugin {
         app.init_resource::<OrderIds>()
             .add_message::<OrderCommand>()
             .add_message::<OrderEnded>()
+            .add_message::<OrderSuspended>()
+            .add_message::<OrderResumed>()
             .add_map_action::<MoveOrder, _>(move_order)
             .add_map_action::<MoveCargoOrder, _>(move_cargo_order)
             .add_map_action::<GrabCargoOrder, _>(grab_cargo_order)
@@ -418,19 +610,36 @@ impl Plugin for OrdersPlugin {
                     // actions follow the intent the trees write), so what they
                     // send is applied at the start of the next step, where the
                     // trees used to find it on their blackboards.
-                    apply_orders.before(super::gather_blackboards),
+                    apply_orders.in_set(OrderSystems).before(super::gather_blackboards),
                     finish_orders.after(BehaviorSystems),
                 ),
             );
     }
 }
 
+/// What a give did to the queue it went into: the messages it owes, and
+/// whether the tree is to be interrupted.
+fn told_of_give(car: Entity, id: OrderId, given: &Given, ended: &mut MessageWriter<OrderEnded>, suspended: &mut MessageWriter<OrderSuspended>) {
+    for order in &given.superseded {
+        debug!("orders: {car:?} {:?} superseded by {id:?}", order.id);
+        ended.write(OrderEnded { car, id: order.id, outcome: OrderOutcome::Superseded });
+    }
+    if let Some(suspended_id) = given.suspended {
+        debug!("orders: {car:?} {suspended_id:?} suspended by {id:?}");
+        suspended.write(OrderSuspended { car, id: suspended_id });
+    }
+}
+
 /// Applies what was sent since the last step to the cars' queues, and gives
-/// each blackboard the copy of its queue the tree reads.
+/// each blackboard the copy of its queue the tree reads. An order that
+/// displaces the first one (or a `Replace`) also tells the blackboard to
+/// drop what the tree is doing and think at once
+/// ([`AiBlackboard::interrupt_orders`]).
 #[allow(clippy::type_complexity)]
 fn apply_orders(
     mut incoming: MessageReader<OrderCommand>,
     mut ended: MessageWriter<OrderEnded>,
+    mut suspended: MessageWriter<OrderSuspended>,
     mut cars: Query<(Option<&mut OrderQueue>, Option<&mut AiBlackboard>), Or<(With<OrderQueue>, With<AiBlackboard>)>>,
     mut commands: Commands,
     mut fresh: Local<HashMap<Entity, OrderQueue>>,
@@ -440,11 +649,23 @@ fn apply_orders(
         match *command {
             OrderCommand::Give(give) => {
                 debug!("orders: {:?} given {:?} {:?}", give.car, give.id, give.order);
-                if let Ok((Some(mut queue), _)) = cars.get_mut(give.car) {
-                    queue.enqueue(give.id, give.order, give.removal, give.source);
+                if let Ok((Some(mut queue), brain)) = cars.get_mut(give.car) {
+                    let given = queue.give(give.order(), give.mode);
+                    told_of_give(give.car, give.id, &given, &mut ended, &mut suspended);
+                    if given.interrupts
+                        && let Some(mut brain) = brain
+                    {
+                        brain.bypass_change_detection().interrupt_orders();
+                    }
                 } else if commands.get_entity(give.car).is_ok() {
                     // A car with no queue yet: it is made below.
-                    fresh.entry(give.car).or_default().enqueue(give.id, give.order, give.removal, give.source);
+                    let given = fresh.entry(give.car).or_default().give(give.order(), give.mode);
+                    told_of_give(give.car, give.id, &given, &mut ended, &mut suspended);
+                    if given.interrupts
+                        && let Ok((_, Some(mut brain))) = cars.get_mut(give.car)
+                    {
+                        brain.bypass_change_detection().interrupt_orders();
+                    }
                 } else {
                     ended.write(OrderEnded { car: give.car, id: give.id, outcome: OrderOutcome::Gone });
                 }
@@ -478,8 +699,13 @@ fn apply_orders(
 }
 
 /// After the trees: the orders they ended are ended on the queue the same
-/// way, and each one dropped is told to whoever gave it.
-fn finish_orders(mut cars: Query<(Entity, &mut OrderQueue, &mut AiBlackboard)>, mut ended: MessageWriter<OrderEnded>) {
+/// way, and each one dropped is told to whoever gave it. An order that was
+/// suspended and is the first now is told [`OrderResumed`].
+fn finish_orders(
+    mut cars: Query<(Entity, &mut OrderQueue, &mut AiBlackboard)>,
+    mut ended: MessageWriter<OrderEnded>,
+    mut resumed: MessageWriter<OrderResumed>,
+) {
     for (car, mut queue, mut blackboard) in &mut cars {
         if !blackboard.has_order_ends() {
             continue;
@@ -490,6 +716,12 @@ fn finish_orders(mut cars: Query<(Entity, &mut OrderQueue, &mut AiBlackboard)>, 
                 debug!("orders: {car:?} ended {:?} {outcome:?}", order.id);
                 ended.write(OrderEnded { car, id: order.id, outcome });
             }
+        }
+        if queue.peek().is_some_and(|first| queue.is_suspended(first.id))
+            && let Some(id) = queue.take_resumed()
+        {
+            debug!("orders: {car:?} resumed {id:?}");
+            resumed.write(OrderResumed { car, id });
         }
     }
 }

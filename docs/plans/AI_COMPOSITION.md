@@ -1,6 +1,7 @@
 # One brain for every car
 
-Status: agreed design; step 1 (the Orders API) is built. Supersedes the separate "assist"
+Status: agreed design; step 1 (the Orders API) and step 2 (priorities and
+preemption) are built. Supersedes the separate "assist"
 machinery of `docs/plans/SMART_CONTROLS.md` in the long run; the Smart
 scheme keeps working while it is moved over step by step.
 
@@ -38,8 +39,8 @@ when an order ended. The blocks do the driving.
   blackboard holding the copy the tree reads. Every order has an `OrderId`
   (from the `OrderIds` resource, taken by the sender); the brain answers
   `OrderEnded { car, id, outcome }` once for each order that leaves its queue:
-  `Done`, `Failed`, `Cleared`, `Gone`. Still to come with step 2: `Cancelled`,
-  `Superseded`, `TimedOut`, and `OrderSuspended` / `OrderResumed`. Orders
+  `Done`, `Failed`, `Cleared`, `Gone`, and (step 2) `Superseded`; still to
+  come: `Cancelled` (the manual stick) and `TimedOut`. Orders
   are not serialisable yet (they hold entities; an outer API will translate
   them to map ids at its edge, and is not a goal now).
 - **Composite orders**: an order may carry several things at once ("go
@@ -48,7 +49,43 @@ when an order ended. The blocks do the driving.
 
 ## Priorities
 
-Low to high: the AI player's own planner, map scripts, an LLM, the
+Built in step 2 (`src/ai/order_queue.rs`, `nodes/execute_orders.rs`); what was
+decided:
+
+- `OrderSource::priority()`: `Planner` 0 < `Map` 1 < `Llm` 2 < `Player` 3. The
+  queue is kept ordered by it, higher first, first come first served within a
+  priority, so with the map's orders only it is the old FIFO.
+- `GiveOrder` has a `mode`: `OrderMode::Queue` (default) or
+  `OrderMode::Replace`, which first drops the orders of the same source, each
+  `OrderEnded(Superseded)`. `OrderGiver::give` is `Queue`; `give_as` takes a
+  mode. A player's tap is a `Replace`.
+- An order that goes before the first order **suspends** it: it stays queued,
+  its removal rule is not applied, no `OrderEnded`; `OrderSuspended` is
+  written, and `OrderResumed` when it is first again (the orders before it
+  ended or were dropped). The first order counts as "carried out" even if the
+  tree has not started it. Its subtree starts from scratch.
+- The tree is interrupted by a flag, not by the node polling the queue:
+  `OrderQueue::give` says whether the first order was displaced (or the mode
+  was `Replace`); `apply_orders` then calls `AiBlackboard::interrupt_orders`.
+  The next gather makes the tree think at once (`think_in = 0`) and sets
+  `order_interrupted` for that tick; `ExecuteOrders`, entered in that pass
+  with an order that is no longer first, replaces its state (dropping the
+  subtree), releases the gadget if the order was a cargo one, and starts the
+  first order in the same pass. A `ClearOrders` does not set the flag, so the
+  map's `AIClearOrders` behaves as before.
+- A dropped cargo order lets go of the button only if the car holds it
+  (`intent.gadget`): `carry_out` turns `release_gadget` into a gadget cancel
+  then (the cargo being dragged is let go; a cargo merely on the rope between
+  the grab and the drop is left alone).
+- No per-source clear: `ClearOrders` clears every order of every source.
+  Nothing needs more yet (the player uses `Replace`); an LLM withdrawing its
+  own orders would add a variant of `OrderCommand`.
+- Not handled: a branch before `ExecuteOrders` in the tree (the support AI's
+  attack) holding the car while an order is displaced: that order is then
+  restarted when the node is next entered, with no gadget release (the
+  same as for any interrupted tree today).
+
+Original design: low to high: the AI player's own planner, map scripts, an LLM, the
 player's taps. A higher order preempts a lower one: a script's order is
 **suspended** and resumes afterwards (re-planned from where the car is); a
 tap replaces the player's previous tap order. The player has one current
@@ -78,7 +115,7 @@ queue and the API, and can adopt the rest later.
    source and suspend/drop policy fields; map actions go through it;
    behaviour unchanged.
 2. Priorities and preemption (suspend / drop), `OrderSuspended` /
-   `OrderResumed`; a preempted gadget action is cancelled.
+   `OrderResumed`; a preempted gadget action is cancelled. **Built.**
 3. The player's blackboard and the manual-stick mask.
 4. Shared blocks for acquiring a target, aiming and firing (`FirePolicy`),
    taken out of `assist_drive` and the AI's fire nodes.

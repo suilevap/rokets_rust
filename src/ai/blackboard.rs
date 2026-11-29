@@ -379,6 +379,17 @@ pub struct AiBlackboard {
     /// The order `ExecuteOrders` is carrying out: the trees an order made
     /// read what it says here (C# built them around the order's values).
     pub executing: Option<Order>,
+    /// An order displaced the one being carried out (or replaced the source's
+    /// orders) since the last gather: the next gather makes the tree think at
+    /// once and sets [`order_interrupted`](Self::order_interrupted) for the
+    /// tick (`ai::order_queue`).
+    interrupt_pending: bool,
+    /// Set by the gather for the tick that follows an
+    /// [`interrupt_orders`](Self::interrupt_orders): an order that is no
+    /// longer first was taken off the car (suspended, or superseded) and not
+    /// cleared, so `ExecuteOrders` drops it and starts the first one
+    /// (`nodes::execute_orders`).
+    pub order_interrupted: bool,
     /// The car's magnet; `None` with no `ChainGadget` (`Entity is Car &&
     /// Gadget is ChainGadget`).
     pub magnet: Option<MagnetState>,
@@ -392,6 +403,10 @@ pub struct AiBlackboard {
     /// A tree ended a gadget action badly (`Fire = GadgetActivityCancel`):
     /// `ai::carry_out` takes it.
     gadget_cancel: bool,
+    /// A running gadget order was dropped (`ExecuteOrders`): the button, if
+    /// the car holds it, is let go and the gadget cancelled
+    /// ([`take_gadget_release`](Self::take_gadget_release)).
+    gadget_release: bool,
     /// A tree ended an action that cleared the stick
     /// (`Control.ClearAxis`): `ai::carry_out` takes it.
     stick_cleared: bool,
@@ -484,9 +499,12 @@ impl AiBlackboard {
             order_queue: OrderQueue::default(),
             order_ends: Vec::new(),
             executing: None,
+            interrupt_pending: false,
+            order_interrupted: false,
             magnet: None,
             things: Vec::new(),
             gadget_cancel: false,
+            gadget_release: false,
             actions: Vec::new(),
             stick_cleared: false,
             watch: PathWatch::default(),
@@ -544,6 +562,11 @@ impl AiBlackboard {
         // `_previousTotalHealth = Entity.Health` when the control is made.
         self.previous_total_health.get_or_insert(body.health);
         self.total_health = body.health + body.shield;
+        // A displaced order thinks at once (`interrupt_orders`).
+        self.order_interrupted = std::mem::take(&mut self.interrupt_pending);
+        if self.order_interrupted {
+            self.think_in = 0.0;
+        }
         self.think_in -= dt;
         let forced = due(self.think_in);
         if forced {
@@ -778,6 +801,16 @@ impl AiBlackboard {
         self.order_queue.end(ok);
     }
 
+    /// An order displaced the one being carried out, or replaced a source's
+    /// orders (`OrderQueue::give`): the next [`gather`](Self::gather) makes
+    /// the tree think at once, not up to [`THINK_PERIOD`] later, and tells
+    /// `ExecuteOrders` ([`order_interrupted`](Self::order_interrupted)) to
+    /// drop the order it runs if it is no longer first. Only a preemption or a
+    /// `Replace` calls it: the map's orders think when they used to.
+    pub fn interrupt_orders(&mut self) {
+        self.interrupt_pending = true;
+    }
+
     /// Whether the tree has ended orders the car's queue is not told of yet.
     pub fn has_order_ends(&self) -> bool {
         !self.order_ends.is_empty()
@@ -822,6 +855,21 @@ impl AiBlackboard {
     /// Whether the gadget is to be cancelled, and forgets it.
     pub fn take_gadget_cancel(&mut self) -> bool {
         std::mem::take(&mut self.gadget_cancel)
+    }
+
+    /// The order that held the magnet's button was dropped before it ended
+    /// (suspended or superseded): the car is not to go on holding it
+    /// ([`take_gadget_release`](Self::take_gadget_release)).
+    pub fn release_gadget(&mut self) {
+        self.gadget_release = true;
+    }
+
+    /// Whether the gadget is to be cancelled because a gadget order was
+    /// dropped, and forgets it. `held` is whether the car's intent holds the
+    /// button now: if it does not (the cargo is on the rope, the car is
+    /// driving), there is nothing to let go, and the rope is left alone.
+    pub fn take_gadget_release(&mut self, held: bool) -> bool {
+        std::mem::take(&mut self.gadget_release) && held
     }
 
     /// `Control.ClearAxis()`, asked of the car after the tree has run.
