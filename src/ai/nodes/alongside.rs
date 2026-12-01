@@ -1,5 +1,6 @@
 //! `Alongside`: a node that carries out the car's first order and, beside it,
-//! the car's side order (`OrderKind::alongside`).
+//! the car's side order (`OrderKind::alongside`) and a reflex that runs every
+//! step.
 //!
 //! New in the port (`docs/plans/AI_COMPOSITION.md`, step 5c; C# had one order
 //! at a time). The player's boost is a few steps' work on the gadget's button
@@ -20,10 +21,16 @@
 //!   (`ClearOrders`, the car dying, a side lane cancelled by its own source)
 //!   drops the child at once, and the gadget's button is let go
 //!   ([`AiBlackboard::release_gadget`]: cancelled if the car holds it).
-//! - **what it does**: running while either lane runs; the acts of the two
-//!   lanes are written together (`Orders::then`, the side one on top: it
-//!   writes the gadget, the main one the stick). With neither running it
-//!   gives the main lane's result, so a car with no orders fails as before.
+//! - **reflex** (step 6): a child with no order behind it, entered afresh
+//!   whenever it is not running and ticked every step it runs, whatever the
+//!   orders do or the tree is told (the player's fire: aim and trigger are never
+//!   masked). It does not end an order and no order ends it; it stops when it
+//!   ends itself (the car has no gun).
+//! - **what it does**: running while a lane runs; the acts of the lanes are
+//!   written together (`Orders::then`: the main lane's, then the reflex's, then
+//!   the side one on top: the side lane writes the gadget, the main one the
+//!   stick, the reflex the aim and the trigger). With none running it gives the
+//!   main lane's result, so a car with no orders and no gun fails as before.
 //!
 //! Not changed: the main lane's interruption (`order_interrupted`) and the
 //! cancel of the main lane's orders; a side order sets neither.
@@ -35,39 +42,42 @@ use crate::ai::blackboard::AiBlackboard;
 use crate::ai::order_queue::OrderId;
 use crate::ai::orders::Orders;
 
-/// `Alongside`: `main` and the side lane's `side`.
-pub struct Alongside<Main, Side> {
+/// `Alongside`: `main`, the side lane's `side` and the `reflex`.
+pub struct Alongside<Main, Side, Reflex> {
     main: Main,
     side: Side,
+    reflex: Reflex,
 }
 
-/// [`Alongside`] of `main` (the first order's tree) and `side` (the side
-/// order's).
-pub fn alongside<Main, Side>(main: Main, side: Side) -> Alongside<Main, Side> {
-    Alongside { main, side }
+/// [`Alongside`] of `main` (the first order's tree), `side` (the side
+/// order's) and `reflex` (ticked every step).
+pub fn alongside<Main, Side, Reflex>(main: Main, side: Side, reflex: Reflex) -> Alongside<Main, Side, Reflex> {
+    Alongside { main, side, reflex }
 }
 
 /// One invocation: each lane's state while it runs, the side order's id with
 /// it.
-pub struct AlongsideState<Main, Side> {
+pub struct AlongsideState<Main, Side, Reflex> {
     main: Option<Main>,
     side: Option<(OrderId, Side)>,
+    reflex: Option<Reflex>,
 }
 
-impl<Main, Side> Default for AlongsideState<Main, Side> {
+impl<Main, Side, Reflex> Default for AlongsideState<Main, Side, Reflex> {
     fn default() -> Self {
-        AlongsideState { main: None, side: None }
+        AlongsideState { main: None, side: None, reflex: None }
     }
 }
 
-impl<Main, Side> BtNode<AiBlackboard, Orders> for Alongside<Main, Side>
+impl<Main, Side, Reflex> BtNode<AiBlackboard, Orders> for Alongside<Main, Side, Reflex>
 where
     Main: BtNode<AiBlackboard, Orders>,
     Side: BtNode<AiBlackboard, Orders>,
+    Reflex: BtNode<AiBlackboard, Orders>,
 {
-    type State = AlongsideState<Main::State, Side::State>;
-    type Memory = (Main::Memory, Side::Memory);
-    const NODES: usize = 1 + Main::NODES + Side::NODES;
+    type State = AlongsideState<Main::State, Side::State, Reflex::State>;
+    type Memory = (Main::Memory, Side::Memory, Reflex::Memory);
+    const NODES: usize = 1 + Main::NODES + Side::NODES + Reflex::NODES;
 
     fn update(
         &self,
@@ -111,11 +121,26 @@ where
             bb.end_alongside(matches!(side, NodeResult::Success));
         }
 
-        match (main, side) {
-            (NodeResult::Running(a), NodeResult::Running(b)) => NodeResult::Running(a.then(b)),
-            (NodeResult::Running(a), _) => NodeResult::Running(a),
-            (_, NodeResult::Running(b)) => NodeResult::Running(b),
-            (main, _) => main,
+        // The reflex: every step, whatever the lanes above did.
+        let offset = offset + Side::NODES;
+        let reflex = match state.reflex.as_mut() {
+            Some(running) => entry.run(offset, &self.reflex, running, &mut memory.2, bb, ()),
+            None => entry.run_candidate(offset, &self.reflex, state.reflex.insert(Default::default()), &mut memory.2, bb, ()),
+        };
+        if !reflex.is_running() {
+            state.reflex = None;
+        }
+
+        // The acts, in the order they are laid over each other.
+        let main_result = main;
+        let act = [main, reflex, side].into_iter().fold(None, |acc: Option<Orders>, lane| match (acc, lane) {
+            (Some(acc), NodeResult::Running(next)) => Some(acc.then(next)),
+            (None, NodeResult::Running(next)) => Some(next),
+            (acc, _) => acc,
+        });
+        match act {
+            Some(act) => NodeResult::Running(act),
+            None => main_result,
         }
     }
 
@@ -124,6 +149,7 @@ where
         inspector.node(node, |inspector| {
             BtNode::<AiBlackboard, Orders>::inspect(&self.main, state.and_then(|s| s.main.as_ref()), &memory.0, inspector);
             BtNode::<AiBlackboard, Orders>::inspect(&self.side, state.and_then(|s| s.side.as_ref().map(|(_, s)| s)), &memory.1, inspector);
+            BtNode::<AiBlackboard, Orders>::inspect(&self.reflex, state.and_then(|s| s.reflex.as_ref()), &memory.2, inspector);
         });
     }
 }

@@ -5,13 +5,14 @@
 //! had the enemies' `FireToTarget` and `FindNearestEnemy` and, in
 //! `BaseComplexWeapon`, the player's aim help, but nothing shared). The
 //! enemies' fire nodes (`ai/nodes/actions.rs`) and the Smart player's
-//! [`crate::assist::assist_drive`] both did the same few things with plain
+//! `assist_drive` (now the brain's [`FireReflex`](super::nodes::FireReflex), step
+//! 6) both did the same few things with plain
 //! numbers: pick the nearest of some candidates, point the gun at where the
 //! target will be, ask whether the gun is on it, decide the trigger. They are
 //! written once here as pure functions over positions, velocities, radii,
 //! the gun's [`Options`] and [`FireRange`], and sight as a `bool`, so neither
-//! side needs the world and a test (or step 6, the player's firing as a
-//! reflex of the brain) calls them directly.
+//! side needs the world and a test calls them directly; the player's fire
+//! reflex ([`super::nodes::reflex`], step 6) is the second caller.
 //!
 //! # What is shared
 //!
@@ -37,8 +38,8 @@
 //! gun's range, over cars and damageable things) and soft target (on the
 //! screen, in range, kept while it qualifies). Each side's own gate stays too:
 //! the enemies' nodes start, go on and end by sight and by the target's
-//! life, and carry the trigger as [`crate::ai::orders::Orders`]; the assist
-//! gates by the Hammer, `NoInput`, its toggles. The enemies' accuracy
+//! life, and carry the trigger as [`crate::ai::orders::Orders`]; the player's
+//! reflex gates by the Hammer, `NoInput`, the toggles. The enemies' accuracy
 //! (`FireAccuracy`, a map's `AIAdjustment`) is data of the car and enters as
 //! the policy's `accuracy`.
 

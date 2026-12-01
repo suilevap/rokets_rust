@@ -46,6 +46,10 @@ use tilerider::map::grid::MapGrid;
 use tilerider::settings::{ControlScheme, Settings};
 use tilerider::sound::PlaySound;
 use tilerider::units::CellSize;
+use tilerider::weapon::Weapon;
+use tilerider::weapon::model::{Kind, MINIGUN};
+use rand::SeedableRng;
+use rand::rngs::SmallRng;
 
 const DT: f32 = 1.0 / 60.0;
 /// How fast the dragged cargo follows the aim, units a second.
@@ -478,6 +482,9 @@ fn devices(pushed: Res<Pushed>, mut cars: Query<&mut PlayerIntent, With<LocalPla
         intent.gadget_at = pushed.gadget;
         intent.gadget_dir = None;
         intent.look = Vec2::ZERO;
+        // No hand on the gun.
+        intent.fire = false;
+        intent.aim_dir = Vec2::ZERO;
     }
 }
 
@@ -1352,4 +1359,32 @@ fn the_cargo_ring_follows_the_players_cargo_order_only() {
     let to = Vec2::new(1.0, 2.0);
     queue.enqueue(OrderId(4), OrderKind::MoveCargo { cargo: id(5), to, radius: 1.0, drop_at: None }, OrderType::RemoveOnTry, OrderSource::Player);
     assert_eq!(cargo_order(&queue), Some(CargoOrder::Drop(to)), "the point is `drop_at`, else the place");
+}
+
+#[test]
+fn the_fire_reflex_aims_and_fires_while_the_brain_holds_the_magnets_button() {
+    // Step 6: the gun is the brain's too, a lane of its own beside the order's:
+    // the magnet's button and its aim are the grab's, the gun's aim and trigger
+    // the reflex's, the camera leans along the gadget.
+    let mut app = smart_app();
+    let car = player(&mut app, true);
+    let gun = Weapon::new(Kind::Minigun, MINIGUN, Vec2::ZERO, Vec2::ONE, true, &mut SmallRng::seed_from_u64(1));
+    app.world_mut().entity_mut(car).insert(gun);
+    app.world_mut().get_mut::<Weapon>(car).unwrap().direction = std::f32::consts::FRAC_PI_2;
+    let foe = enemy_at(&mut app, Vec2::new(0.0, 12.0), false);
+    let cargo = crate_at(&mut app, Vec2::new(4.0, 0.0));
+    command(&mut app, car, PlayerCommand::LockTarget(foe));
+    command(&mut app, car, PlayerCommand::Grab(cargo));
+    for frame in 0..10 {
+        app.update();
+        let i = intent(&app, car);
+        if frame < 2 {
+            continue;
+        }
+        assert!(i.gadget && i.gadget_dir.is_some_and(|d| d.distance(Vec2::X) < 1e-4), "frame {frame}: the grab holds the button: {i:?}");
+        assert!(i.aim_dir.distance(Vec2::Y) < 1e-4, "frame {frame}: the gun is on the enemy: {i:?}");
+        assert!(i.fire, "frame {frame}: and fires");
+        assert!(i.look.distance(Vec2::X) < 1e-4, "frame {frame}: the camera follows the gadget, not the target: {i:?}");
+    }
+    assert!(hand(&app, car) && job(&app, car) == Some(CargoOrder::Grab(cargo)), "the grab goes on");
 }

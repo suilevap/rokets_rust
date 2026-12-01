@@ -27,6 +27,18 @@ pub struct Orders {
     /// Where the gadget aims: a way, length 0..1 of its reach
     /// (`WeaponAxisControl` as the chain gadget read it).
     pub gadget_dir: Option<Vec2>,
+    /// The trigger held, with no accurate pull (`FireType.ShootMultiple`
+    /// alone, where `fire` is `Shoot`: both). Written by the player's fire
+    /// reflex, whose accurate pulses come on a beat of their own
+    /// ([`accurate`](Self::accurate)).
+    pub held: bool,
+    /// An accurate pull this step (`FireType.ShootAccurate` alone): the pulse
+    /// of the guns that fire only on one (the player's fire reflex).
+    pub accurate: bool,
+    /// Where the camera leans (`WeaponAxisControl` as `CameraOffset` read it),
+    /// length 0..1: the player's fire reflex turns it to the target it aims at.
+    /// An AI car's control never reads it.
+    pub look: Option<Vec2>,
 }
 
 /// What the tree does with the gadget's button: `GadgetActivityStart` holds
@@ -39,6 +51,17 @@ pub enum GadgetButton {
 }
 
 impl Orders {
+    /// Whether these orders hold the trigger down: `fire` (a pull of both
+    /// kinds) or `held`.
+    pub fn trigger(&self) -> bool {
+        self.fire || self.held
+    }
+
+    /// Whether these orders pull accurately: `fire` or `accurate`.
+    pub fn pulls_accurate(&self) -> bool {
+        self.fire || self.accurate
+    }
+
     /// These orders, then `later`'s on top: what two ticks in a row
     /// (`ParallelAllActionNode.Tick`) leave written.
     pub fn then(self, later: Orders) -> Orders {
@@ -48,6 +71,9 @@ impl Orders {
             fire: self.fire || later.fire,
             gadget: later.gadget.or(self.gadget),
             gadget_dir: later.gadget_dir.or(self.gadget_dir),
+            held: self.held || later.held,
+            accurate: self.accurate || later.accurate,
+            look: later.look.or(self.look),
         }
     }
 }

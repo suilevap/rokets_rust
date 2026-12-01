@@ -73,8 +73,8 @@ fn a_manual_stick_masks_the_orders_that_drive_and_no_others() {
 #[test]
 fn the_mask_takes_the_movement_to_a_hand_on_the_stick_and_the_gadget_to_a_hand_on_its_button() {
     let none = Manual::default();
-    let stick = Manual { stick: true, gadget: false };
-    let button = Manual { stick: false, gadget: true };
+    let stick = Manual { stick: true, gadget: false, fire: false };
+    let button = Manual { stick: false, gadget: true, fire: false };
     for channel in [Channel::Movement, Channel::Aim, Channel::Fire, Channel::Gadget] {
         assert!(!masked(none, channel), "{channel:?}: no hand");
     }
@@ -82,14 +82,14 @@ fn the_mask_takes_the_movement_to_a_hand_on_the_stick_and_the_gadget_to_a_hand_o
     assert!(!masked(stick, Channel::Gadget));
     assert!(masked(button, Channel::Gadget));
     assert!(!masked(button, Channel::Movement));
-    for manual in [stick, button, Manual { stick: true, gadget: true }] {
+    for manual in [stick, button, Manual { stick: true, gadget: true, fire: false }] {
         assert!(!masked(manual, Channel::Aim), "aiming is never masked");
         assert!(!masked(manual, Channel::Fire), "firing is never masked");
     }
 }
 
 fn driving() -> Orders {
-    Orders { move_dir: Some(Vec2::X), aim_dir: Some(Vec2::Y), fire: true, gadget: None, gadget_dir: None }
+    Orders { move_dir: Some(Vec2::X), aim_dir: Some(Vec2::Y), fire: true, ..default() }
 }
 
 #[test]
@@ -103,12 +103,12 @@ fn with_no_hand_the_brains_writes_go_into_the_intent() {
 fn a_hand_on_the_stick_drops_the_movement_and_keeps_the_aim_and_the_fire() {
     let hand = Vec2::new(0.0, -1.0);
     let mut intent = PlayerIntent { move_dir: hand, ..default() };
-    write_orders(&mut intent, &driving(), Manual { stick: true, gadget: false }, Flags::default());
+    write_orders(&mut intent, &driving(), Manual { stick: true, gadget: false, fire: false }, Flags::default());
     assert_eq!(intent.move_dir, hand, "the hand's stick stands");
     assert_eq!((intent.aim_dir, intent.fire), (Vec2::Y, true));
     // An action that ended would let the stick go: not one a hand holds.
     let mut intent = PlayerIntent { move_dir: hand, ..default() };
-    write_orders(&mut intent, &Orders::default(), Manual { stick: true, gadget: false }, Flags { stick_cleared: true, ..default() });
+    write_orders(&mut intent, &Orders::default(), Manual { stick: true, gadget: false, fire: false }, Flags { stick_cleared: true, ..default() });
     assert_eq!(intent.move_dir, hand);
     let mut intent = PlayerIntent { move_dir: Vec2::X, ..default() };
     write_orders(&mut intent, &Orders::default(), Manual::default(), Flags { stick_cleared: true, ..default() });
@@ -122,7 +122,7 @@ fn a_gadget_end_clears_the_stick_unless_a_hand_is_on_it() {
     write_orders(&mut intent, &end, Manual::default(), Flags::default());
     assert_eq!((intent.gadget, intent.move_dir), (false, Vec2::ZERO));
     let mut intent = PlayerIntent { move_dir: Vec2::X, gadget: true, ..default() };
-    write_orders(&mut intent, &end, Manual { stick: true, gadget: false }, Flags::default());
+    write_orders(&mut intent, &end, Manual { stick: true, gadget: false, fire: false }, Flags::default());
     assert_eq!((intent.gadget, intent.move_dir), (false, Vec2::X), "the button goes, the hand's stick stays");
 }
 
@@ -149,7 +149,7 @@ fn a_hand_on_the_gadget_button_wins_over_the_brains_gadget_writes() {
     write_orders(&mut intent, &Orders::default(), Manual::default(), Flags { gadget_cancel: true, ..default() });
     assert_eq!((intent.gadget, intent.gadget_cancel), (false, true));
     // A hand on the button: none of it.
-    let held = Manual { stick: false, gadget: true };
+    let held = Manual { stick: false, gadget: true, fire: false };
     let mut intent = PlayerIntent { gadget: true, gadget_at: Some(Vec2::ONE), ..default() };
     write_orders(&mut intent, &end, held, Flags { gadget_cancel: true, ..default() });
     assert_eq!((intent.gadget, intent.gadget_cancel, intent.gadget_at), (true, false, Some(Vec2::ONE)));
@@ -159,13 +159,66 @@ fn a_hand_on_the_gadget_button_wins_over_the_brains_gadget_writes() {
 }
 
 #[test]
-fn the_brain_only_raises_the_trigger() {
+fn the_brain_lowers_only_a_trigger_it_raised_itself() {
     let mut intent = PlayerIntent { fire: true, fire_accurate: true, ..default() };
     write_orders(&mut intent, &Orders::default(), Manual::default(), Flags::default());
-    assert!(intent.fire && intent.fire_accurate, "a trigger the devices or the assist hold is not let go");
+    assert!(intent.fire && intent.fire_accurate, "a trigger the devices hold is not let go");
     let mut intent = PlayerIntent::default();
     write_orders(&mut intent, &Orders::default(), Manual::default(), Flags { pulled: true, ..default() });
     assert!(intent.fire && intent.fire_accurate, "`Fire!` of a thinking pass");
+}
+
+#[test]
+fn a_held_trigger_is_raised_alone_and_an_accurate_pull_alone() {
+    // The player's fire reflex: the trigger without the accurate pull, and the
+    // pulse on its own beat; `fire` (the enemies') is both.
+    let mut intent = PlayerIntent::default();
+    write_orders(&mut intent, &Orders { held: true, ..default() }, Manual::default(), Flags::default());
+    assert!(intent.fire && !intent.fire_accurate);
+    let mut intent = PlayerIntent::default();
+    write_orders(&mut intent, &Orders { accurate: true, ..default() }, Manual::default(), Flags::default());
+    assert!(!intent.fire && intent.fire_accurate);
+    let mut intent = PlayerIntent::default();
+    write_orders(&mut intent, &Orders { fire: true, ..default() }, Manual::default(), Flags::default());
+    assert!(intent.fire && intent.fire_accurate);
+}
+
+#[test]
+fn the_trigger_the_brain_held_is_its_to_lower_unless_it_pulls_again_or_a_hand_holds_it() {
+    let held = Flags { fire_held: true, ..default() };
+    let raised = PlayerIntent { fire: true, ..default() };
+    // Not pulled any more: lowered. The pulse is the gun's to take, not touched.
+    let mut intent = PlayerIntent { fire: true, fire_accurate: true, ..default() };
+    write_orders(&mut intent, &Orders::default(), Manual::default(), held);
+    assert!(!intent.fire && intent.fire_accurate);
+    // Pulled again: stays.
+    let mut intent = raised;
+    write_orders(&mut intent, &Orders { held: true, ..default() }, Manual::default(), held);
+    assert!(intent.fire);
+    // A hand holds it: never lowered, and neither does the mask touch it.
+    let mut intent = raised;
+    write_orders(&mut intent, &Orders::default(), Manual { fire: true, stick: true, ..default() }, held);
+    assert!(intent.fire, "the player's own trigger");
+    // It was not the brain's: left alone.
+    let mut intent = raised;
+    write_orders(&mut intent, &Orders::default(), Manual::default(), Flags::default());
+    assert!(intent.fire);
+}
+
+#[test]
+fn the_camera_leans_along_the_aim_unless_the_gadget_button_is_down_and_a_stick_masks_neither() {
+    let look = Orders { aim_dir: Some(Vec2::Y), look: Some(Vec2::new(0.0, 0.5)), ..default() };
+    let mut intent = PlayerIntent::default();
+    write_orders(&mut intent, &look, Manual { stick: true, ..default() }, Flags::default());
+    assert_eq!((intent.aim_dir, intent.look), (Vec2::Y, Vec2::new(0.0, 0.5)), "not masked by the stick");
+    // A device holds the gadget: its aim is what the camera looks along.
+    let mut intent = PlayerIntent { gadget: true, ..default() };
+    write_orders(&mut intent, &look, Manual { gadget: true, ..default() }, Flags::default());
+    assert_eq!((intent.aim_dir, intent.look), (Vec2::Y, Vec2::ZERO));
+    // The brain holds it (a boost beside the gun): the same.
+    let mut intent = PlayerIntent::default();
+    write_orders(&mut intent, &Orders { gadget: Some(GadgetButton::Hold), ..look }, Manual::default(), Flags::default());
+    assert_eq!((intent.gadget, intent.look), (true, Vec2::ZERO));
 }
 
 // ---- the app ----

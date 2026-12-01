@@ -33,7 +33,8 @@
 //! | [`Power`], [`FireNow`], [`AlertFriends`] | the `Power`, `Fire!` and `Uii` actions of `BTActionFactory.ZombieFlocking` |
 //! | [`ExecuteOrders`] | `BTActions/ExecuteOrders` (a `BTLib.DynamicNode` over `OrdersManager`) |
 //! | [`GrabByChainGadget`], [`DropByChainGadget`] | `BTActions/GrabByChainGadget`, `DropByChainGadget`: work the magnet |
-//! | [`Alongside`] | (new) the first order's tree and, beside it, the side lane's (the player's boost) ([`alongside`]) |
+//! | [`Alongside`] | (new) the first order's tree and, beside it, the side lane's (the player's boost) and the reflex lane's (the player's fire), ticked every step ([`alongside`]) |
+//! | [`FireReflex`] | (new) the player's aim and trigger at the assist's target, every step beside the orders, with the shared fire blocks under `FirePolicy::assist` ([`reflex`]) |
 //! | [`BoostByHand`] | (new) the player's `Boost` side order: the accelerator's button held until the gadget has worked, a device's hand winning ([`boost`]) |
 //! | [`GrabByHand`], [`DropByHand`] | (new) the player's `GrabCargo` and `MoveCargo` orders: the same button rules with a wait for the player to drive in reach, a time-out and a manual hand that wins ([`hand`]) |
 //!
@@ -54,6 +55,7 @@ mod optional;
 mod parallel;
 mod path;
 mod act;
+pub mod reflex;
 
 pub use actions::{
     AimToTarget, FireToTarget, Idle, MoveInInitDirection, MoveTowardsTargetNoPath, Runaway, Scanning, SimpleFollowByTarget,
@@ -73,4 +75,5 @@ pub use go_to::{Driving, Finish, GoToPoint, Going, REPLAN_SECS, STUCK_DIST, STUC
 pub use act::act;
 pub use alongside::{Alongside, alongside};
 pub use boost::BoostByHand;
+pub use reflex::FireReflex;
 pub use hand::{DropByHand, GrabByHand};

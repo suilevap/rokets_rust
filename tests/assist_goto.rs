@@ -41,6 +41,10 @@ use tilerider::map::terrain::Terrain;
 use tilerider::ai::nodes::{Finish, Going, REPLAN_SECS, STUCK_SECS, Scene, TIMEOUT_SECS, step};
 use tilerider::settings::{ControlScheme, Settings};
 use tilerider::units::CellSize;
+use tilerider::weapon::Weapon;
+use tilerider::weapon::model::{Kind, MINIGUN};
+use rand::SeedableRng;
+use rand::rngs::SmallRng;
 
 const DT: f32 = 1.0 / 60.0;
 /// How fast a full stick drives the test car, units a second.
@@ -205,6 +209,11 @@ struct Walls(MapGrid);
 #[derive(Resource, Default)]
 struct Pushed(Vec2);
 
+/// Whether the devices let go of the gun every frame, as the real ones do (the
+/// fire reflex's tests; the others leave the intent as they set it).
+#[derive(Resource, Default)]
+struct GunHands(bool);
+
 /// How fast a full stick drives the car, units a second.
 #[derive(Resource)]
 struct Speed(f32);
@@ -214,9 +223,15 @@ struct Speed(f32);
 struct Outcomes(Vec<(OrderId, OrderOutcome)>);
 
 /// A frame as the devices leave it: the stick is what a hand pushes.
-fn devices(pushed: Res<Pushed>, mut cars: Query<&mut PlayerIntent>) {
+fn devices(pushed: Res<Pushed>, gun_hands: Res<GunHands>, mut cars: Query<&mut PlayerIntent>) {
     for mut intent in &mut cars {
         intent.move_dir = pushed.0;
+        if gun_hands.0 {
+            // No hand on the gun: the trigger, the aim and the lean are let go.
+            intent.fire = false;
+            intent.aim_dir = Vec2::ZERO;
+            intent.look = Vec2::ZERO;
+        }
     }
 }
 
@@ -279,6 +294,7 @@ fn map_app(rows: &str, nav: bool) -> App {
     .insert_resource(loaded)
     .insert_resource(smart_settings(true))
     .insert_resource(Pushed::default())
+    .insert_resource(GunHands::default())
     .insert_resource(Speed(SPEED))
     .insert_resource(Outcomes::default())
     .insert_resource(SharedTerrain(Arc::new(Terrain::from_grid(&walls, 1.0))))
@@ -726,4 +742,103 @@ fn the_classic_scheme_has_no_drive() {
     assert!(orders(&app, car).is_empty());
     assert_eq!(app.world().get::<PlayerIntent>(car).unwrap().move_dir, Vec2::ZERO);
     assert_eq!(pos(&app, car), at(1.0, 1.0));
+}
+
+// ---- the fire reflex beside a drive (`docs/plans/AI_COMPOSITION.md`, step 6) ----
+
+/// An open room, no wall between the points: a straight drive.
+const ROOM: &str = "\n***********\n*.........*\n*.........*\n*.........*\n*.........*\n*.........*\n***********\n";
+
+/// A car with a Minigun, and an enemy locked.
+fn armed(app: &mut App, car: Entity, foe_at: Vec2) -> Entity {
+    let gun = Weapon::new(Kind::Minigun, MINIGUN, Vec2::ZERO, Vec2::ONE, true, &mut SmallRng::seed_from_u64(1));
+    app.world_mut().entity_mut(car).insert(gun);
+    app.world_mut().resource_mut::<GunHands>().0 = true;
+    let foe = app.world_mut().spawn((Team(1), Position(foe_at), AutoAimVisible(true), CarRadius(1.0), Health::full(10))).id();
+    command(app, car, PlayerCommand::LockTarget(foe));
+    foe
+}
+
+/// The gun turns on the enemy (the weapon's job; none runs here).
+fn train(app: &mut App, car: Entity, foe: Entity) -> Vec2 {
+    let (from, to) = (pos(app, car), app.world().get::<Position>(foe).unwrap().0);
+    let mut gun = app.world_mut().get_mut::<Weapon>(car).unwrap();
+    gun.at = from;
+    gun.direction = (to - from).to_angle();
+    (to - from).normalize()
+}
+
+/// One frame with the gun turned on the enemy: the aim the brain should
+/// write, and what the intent holds after.
+fn aimed_frame(app: &mut App, car: Entity, foe: Entity) -> (Vec2, PlayerIntent) {
+    let want = train(app, car, foe);
+    app.update();
+    (want, *app.world().get::<PlayerIntent>(car).unwrap())
+}
+
+#[test]
+fn the_fire_reflex_aims_and_fires_every_step_of_a_drive_and_after_it() {
+    let mut app = map_app(ROOM, false);
+    let car = player(&mut app, at(1.0, 1.0));
+    let foe = armed(&mut app, car, at(8.0, 4.0));
+    command(&mut app, car, PlayerCommand::GoTo(at(8.0, 1.0)));
+    let order = {
+        app.update();
+        the_order(&app, car)
+    };
+    let mut driving = 0;
+    for frame in 0..600 {
+        let (want, i) = aimed_frame(&mut app, car, foe);
+        assert!(i.aim_dir.distance(want) < 1e-3, "frame {frame}: aim {:?}, wanted {want:?}", i.aim_dir);
+        assert!(i.fire, "frame {frame}: the trigger");
+        assert!(i.look.length() > 0.0, "frame {frame}: the camera leans to the target");
+        if going(&app, car).is_some() {
+            driving += 1;
+            // (Not in the last steps, where it stops by itself.)
+            assert!(pos(&app, car).distance(at(8.0, 1.0)) < 2.0 || i.move_dir.length() > 0.05, "frame {frame}: the drive goes on beside the gun: {:?}", i.move_dir);
+        }
+    }
+    assert!(driving > 60, "it drove for a while: {driving} frames");
+    assert_eq!(outcomes(&mut app), [(order, OrderOutcome::Done)], "and arrived");
+    assert!(stick(&app, car) == Vec2::ZERO, "the stick let go, the gun not");
+}
+
+#[test]
+fn a_manual_stick_cancels_the_drive_but_not_the_aim_and_the_trigger() {
+    let mut app = map_app(ROOM, false);
+    let car = player(&mut app, at(1.0, 1.0));
+    let foe = armed(&mut app, car, at(8.0, 4.0));
+    command(&mut app, car, PlayerCommand::GoTo(at(8.0, 1.0)));
+    app.update();
+    let order = the_order(&app, car);
+    for _ in 0..30 {
+        aimed_frame(&mut app, car, foe);
+    }
+    assert!(going(&app, car).is_some());
+    app.world_mut().resource_mut::<Pushed>().0 = Vec2::new(0.0, 1.0);
+    for frame in 0..30 {
+        let (want, i) = aimed_frame(&mut app, car, foe);
+        assert!(i.aim_dir.distance(want) < 1e-3, "frame {frame}: the aim is never masked: {:?}", i.aim_dir);
+        assert!(i.fire, "frame {frame}: nor the trigger");
+        assert_eq!(i.move_dir, Vec2::new(0.0, 1.0), "the stick is the hand's");
+    }
+    assert_eq!(outcomes(&mut app), [(order, OrderOutcome::Cancelled)]);
+    assert!(orders(&app, car).is_empty());
+}
+
+#[test]
+fn a_go_to_keeps_the_gun_on_at_30_hz_in_the_frames_between_steps() {
+    let mut app = map_app(ROOM, false);
+    app.insert_resource(Time::<Fixed>::from_hz(30.0));
+    let car = player(&mut app, at(1.0, 1.0));
+    let foe = armed(&mut app, car, at(8.0, 4.0));
+    command(&mut app, car, PlayerCommand::GoTo(at(8.0, 1.0)));
+    for _ in 0..8 {
+        aimed_frame(&mut app, car, foe);
+    }
+    for frame in 0..60 {
+        let (_, i) = aimed_frame(&mut app, car, foe);
+        assert!(i.aim_dir.length() > 0.99 && i.fire && i.look.length() > 0.0, "frame {frame}: {i:?}");
+        assert!(i.move_dir.length() > 0.9, "frame {frame}: the stick too: {:?}", i.move_dir);
+    }
 }
