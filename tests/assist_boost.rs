@@ -9,7 +9,9 @@ use avian2d::prelude::*;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use tilerider::assist::boost::{Boosting, Finish, HOLD_MAX, Scene, step};
-use tilerider::assist::magnet::{Handling, Job};
+use tilerider::ai::{OrderCommand, OrderId, OrderKind, OrderQueue, OrderSource};
+use tilerider::assist::magnet::DROP_SLACK;
+use tilerider::content::actions::defs::OrderType;
 use tilerider::assist::{Assist, AssistPlugin, Commanded, PlayerCommand, Tapped};
 use tilerider::car::CarRadius;
 use tilerider::car::control::{AutoAimVisible, Team};
@@ -248,9 +250,17 @@ fn with_a_magnet_the_own_car_gives_up_a_pending_job_and_otherwise_does_nothing()
     app.world_mut().resource_mut::<Messages<Commanded>>().drain().for_each(drop);
     assert!(tap(&mut app, Vec2::ZERO).is_empty(), "nothing pending: ignored");
     assert_eq!(assist(&app, car).lock, Some(foe));
-    app.world_mut().get_mut::<Assist>(car).unwrap().cargo = Some(Handling::new(Job::Drop(Vec2::new(5.0, 0.0))));
+    // A drop pending: the player's cargo order in the car's queue.
+    let to = Vec2::new(5.0, 0.0);
+    let mut queue = OrderQueue::default();
+    queue.enqueue(OrderId(1), OrderKind::MoveCargo { cargo: car, to, radius: DROP_SLACK, drop_at: Some(to) }, OrderType::RemoveOnTry, OrderSource::Player);
+    app.world_mut().entity_mut(car).insert(queue);
     assert_eq!(tap(&mut app, Vec2::ZERO), vec![PlayerCommand::CancelCargo]);
-    assert!(assist(&app, car).cargo.is_none());
+    let withdrawn: Vec<_> = app.world().resource::<Messages<OrderCommand>>().iter_current_update_messages().copied().collect();
+    assert!(
+        withdrawn.iter().any(|m| matches!(m, OrderCommand::Cancel(c) if c.car == car && c.source == OrderSource::Player)),
+        "the player's orders are withdrawn: {withdrawn:?}"
+    );
     assert_eq!(assist(&app, car).lock, Some(foe));
 }
 

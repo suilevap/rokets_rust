@@ -8,10 +8,12 @@
 //! as every AI car's, and the marker [`PlayerBrain`], and (step 5) a tree,
 //! [`trees::player_ai`](super::trees::player_ai): `ExecuteOrders` over the
 //! order trees, with no autonomy of its own. The player's `GoTo` is an order
-//! of its (`assist::goto`), carried out by the tree; the Smart scheme's other
-//! jobs (the grab and drop, the boost, aim and fire) still write the intent
-//! themselves ([`crate::assist`]) until they move over too. With no order the
-//! tree fails and writes nothing: the intent is the devices' and the assist's.
+//! of its (`assist::goto`), carried out by the tree, and so are its grab and
+//! drop (`assist::magnet`: [`GrabByHand`](super::nodes::GrabByHand),
+//! [`DropByHand`](super::nodes::DropByHand)); the Smart scheme's other jobs
+//! (the boost, aim and fire) still write the intent themselves
+//! ([`crate::assist`]) until they move over too. With no order the tree fails
+//! and writes nothing: the intent is the devices' and the assist's.
 //!
 //! # The marker
 //!
@@ -53,13 +55,18 @@
 //! - aiming and firing go on.
 //!
 //! A device holding the gadget's button wins over the brain's gadget writes
-//! ([`Channel::Gadget`]), as it already wins over the assist's magnet job.
+//! ([`Channel::Gadget`]): the cargo orders' own manual test is
+//! [`Manual::gadget`] (they stand still under a hand), and the brain's gadget
+//! cancel is dropped too. The player's orders that drive are the `Move` and
+//! `PressButton` ones ([`OrderKind::drives`]); a stick does not end the cargo
+//! orders, the player drives the car into reach while they wait.
 //! A car that is dead or [`Inactive`] is written nothing at all.
 //!
 //! The mask applies to the brain's writes only. What the assist writes
 //! (`assist_drive`, the jobs) is as it was. The player's orders that drive
-//! also end when the car is dead or nobody drives it ([`NoInput`]):
-//! `Cancelled` too, so a drive is not taken up again after a respawn.
+//! also end when the car is dead or nobody drives it ([`NoInput`]): all of
+//! the player's orders, `Cancelled` too, so a drive is not taken up again
+//! after a respawn.
 //!
 //! A cancelled first order makes the tree think at once
 //! ([`AiBlackboard::interrupt_orders`]), which drops the order's subtree, and
@@ -88,7 +95,7 @@ use bevy::prelude::*;
 use flatbt_bevy::prelude::BehaviorSystems;
 
 use super::order_queue::cancel_orders;
-use super::{AiBlackboard, Order, OrderEnded, OrderKind, OrderQueue, OrderResumed, OrderSource, OrderSystems, Orders};
+use super::{AiBlackboard, GadgetButton, Order, OrderEnded, OrderKind, OrderQueue, OrderResumed, OrderSource, OrderSystems, Orders};
 use crate::actions::Inactive;
 use crate::assist::Assist;
 use crate::controls::{IntentSystems, NoInput, PlayerIntent};
@@ -158,6 +165,14 @@ pub struct PlayerView {
     /// when it wrote none): [`hold_brain_stick`] puts it back in the
     /// frames the devices have zeroed it.
     pub held: Vec2,
+    /// The way the brain aimed the gadget with its button held in the last
+    /// fixed step (`None`: it did not hold it): [`hold_brain_stick`] puts the
+    /// button, the aim and the camera's look back in the frames the devices
+    /// have let them go.
+    pub held_gadget: Option<Vec2>,
+    /// The brain's hand is on the magnet's button: its cargo order held it or
+    /// let go of it in the last fixed step (what the cargo ring shows).
+    pub hand: bool,
 }
 
 /// What the store says ([`PlayerEnergy`]).
@@ -208,6 +223,14 @@ pub fn write_orders(intent: &mut PlayerIntent, orders: &Orders, manual: Manual, 
         // hand is pushing.
         let stick = written.move_dir;
         orders.write_gadget(&mut written, flags.gadget_cancel);
+        // The camera leans the way the held magnet aims (`GadgetControl` set
+        // the weapon axis to it while held).
+        if orders.gadget == Some(GadgetButton::Hold)
+            && !flags.gadget_cancel
+            && let Some(dir) = orders.gadget_dir
+        {
+            written.look = dir;
+        }
         if masked(manual, Channel::Movement) {
             written.move_dir = stick;
         }
@@ -242,6 +265,8 @@ pub fn gather_player(mut cars: Query<(&mut AiBlackboard, Option<&Assist>, Option
             soft: assist.and_then(|a| a.soft),
             energy: energy.map(|e| EnergyView { level: e.0.current, overloaded: e.0.overloaded }),
             held: brain.player.held,
+            held_gadget: brain.player.held_gadget,
+            hand: brain.player.hand,
         };
         if brain.player != view {
             brain.bypass_change_detection().player = view;
@@ -269,7 +294,7 @@ pub fn cancel_on_manual(
         if !stick && !undriven {
             continue;
         }
-        let doomed = |o: &Order| o.source == OrderSource::Player && (masks_movement(stick, o.kind) || (undriven && o.kind.drives()));
+        let doomed = |o: &Order| o.source == OrderSource::Player && (undriven || masks_movement(stick, o.kind));
         if !queue.iter().any(&doomed) {
             continue;
         }
@@ -305,15 +330,33 @@ pub fn carry_out_player(mut cars: Query<(&mut PlayerIntent, Option<&Orders>, &He
             intent.move_dir = Vec2::ZERO;
         }
         if !live {
+            if brain.player.held_gadget.is_some() {
+                brain.player.held_gadget = None;
+            }
+            if brain.player.hand {
+                brain.player.hand = false;
+            }
             continue;
         }
         let gadget_cancel = brain.take_gadget_cancel() || brain.take_gadget_release(intent.gadget);
         let flags = Flags { pulled, stick_cleared, gadget_cancel };
+        let orders = orders.copied().unwrap_or_default();
         let mut written = *intent;
-        write_orders(&mut written, &orders.copied().unwrap_or_default(), brain.player.manual, flags);
+        write_orders(&mut written, &orders, brain.player.manual, flags);
         // Not through `DerefMut` unless something changed.
         if written != *intent {
             *intent = written;
+        }
+        // Whether the brain holds the gadget's button now, and where it aims
+        // (for [`hold_brain_stick`]), and whether its hand is on it at all.
+        let writes = !masked(brain.player.manual, Channel::Gadget) && !flags.gadget_cancel;
+        let held_gadget = (writes && orders.gadget == Some(GadgetButton::Hold)).then(|| orders.gadget_dir.unwrap_or(Vec2::ZERO));
+        let hand = writes && orders.gadget.is_some();
+        if brain.player.held_gadget != held_gadget {
+            brain.player.held_gadget = held_gadget;
+        }
+        if brain.player.hand != hand {
+            brain.player.hand = hand;
         }
     }
 }
@@ -327,11 +370,26 @@ pub fn carry_out_player(mut cars: Query<(&mut PlayerIntent, Option<&Orders>, &He
 /// gather sees it as the car's own stick (`MoveBase`'s stuck check reads it).
 /// The brain writes it again every step it drives, so it holds only until the
 /// next one; with no order it is zero.
+///
+/// The gadget's button is the same: the devices let it go every frame, so
+/// with no hand on it the button the brain holds (its cargo order, aiming
+/// the magnet) is put back with its aim and the camera's look, to be seen by
+/// whatever reads the intent in a frame with no fixed step. The brain
+/// writes it again every step; a hand on the button is the hand's.
 pub fn hold_brain_stick(mut cars: Query<(&mut PlayerIntent, &AiBlackboard), With<PlayerBrain>>) {
     for (mut intent, brain) in &mut cars {
         let view = brain.player;
         if view.held != Vec2::ZERO && !view.manual.stick && intent.move_dir != view.held {
             intent.move_dir = view.held;
+        }
+        if let Some(dir) = view.held_gadget
+            && !view.manual.gadget
+            && (!intent.gadget || intent.gadget_dir != Some(dir) || intent.gadget_at.is_some() || intent.look != dir)
+        {
+            intent.gadget = true;
+            intent.gadget_dir = Some(dir);
+            intent.gadget_at = None;
+            intent.look = dir;
         }
     }
 }
