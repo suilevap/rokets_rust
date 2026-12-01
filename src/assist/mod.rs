@@ -14,11 +14,13 @@
 //!    below this layer knows about fingers.
 //! 2. **The assist.** The [`Assist`] component on the player's car holds
 //!    what the commands left: the target lock, and what is pending. Every
-//!    frame [`assist_drive`] turns that state, plus whatever the manual
-//!    stick already wrote, into the car's
-//!    [`PlayerIntent`](crate::controls::PlayerIntent): the aim, the
-//!    trigger, the accurate-shot pulses. It reads only the world and the
-//!    car, never an input device, so a test or an AI drives it by writing
+//!    frame [`choose_target`] keeps the lock and picks the soft target; the
+//!    commands that are orders (go to, grab, drop, boost) go to the player's
+//!    brain, and so does the gun: its aim, trigger and accurate-shot pulses are
+//!    the brain's fire reflex ([`FireReflex`](crate::ai::nodes::FireReflex)),
+//!    which writes the car's [`PlayerIntent`](crate::controls::PlayerIntent)
+//!    from the target the assist chose. The assist reads only the world and
+//!    the car, never an input device, so a test or an AI drives it by writing
 //!    [`Commanded`] messages (`tests/assist.rs` does).
 //! 3. **An AI player** (not built) emits the same [`Commanded`] messages
 //!    instead of a finger, from what it sees of the level.
@@ -40,6 +42,12 @@
 //!   screen, within the gun's range, in sight) is the target, and the one
 //!   chosen stays until it stops qualifying (no flicker between two nearly
 //!   as near).
+//!
+//! What follows is done by the player's brain's fire reflex
+//! ([`FireReflex`](crate::ai::nodes::FireReflex), `docs/plans/AI_COMPOSITION.md`
+//! step 6; every branch of the old `assist_drive` and where it went is the table
+//! in [`crate::ai::nodes::reflex`]), at the target above, in every fixed step:
+//!
 //! - **Auto-aim** ([`Assist::auto_aim`]): the aim points at the target, led
 //!   by its speed for guns whose bullets fly (the Plasma gun); the camera
 //!   looks that way as it does for a mouse.
@@ -54,7 +62,8 @@
 //!   taps a thing that is both damageable and grabbable grabs it within the
 //!   magnet's reach, shoots it when an enemy stands in its blast and the car
 //!   does not, and otherwise grabs on a tap and shoots on a double tap. The
-//!   assist never fires at an explosive while its own car is within the blast.
+//!   reflex never fires at an explosive while its own car is within the blast
+//!   (the lock ring dims: `PlayerView::reflex`).
 //! - **Energy** ([`energy`]): auto-fire pauses while the gun cannot pay
 //!   for a shot (or is overloaded) and resumes once the bar holds a burst
 //!   (one shot for the pulse guns); the aim stays on the target meanwhile.
@@ -65,8 +74,12 @@
 //! The lead, the reach, the pointing test, the pulses, the energy pause and the
 //! blast hold are the shared blocks of [`crate::ai::fire_blocks`] under the
 //! player's [`FirePolicy::assist`]; the enemies' fire nodes call the same with
-//! theirs (`docs/plans/AI_COMPOSITION.md`, step 4). The lock, the soft target's
-//! rule and the gates stay here.
+//! theirs (`docs/plans/AI_COMPOSITION.md`, step 4). The lock and the soft
+//! target's rule stay here ([`choose_target`]); the gates and the trigger are the
+//! reflex's. After step 6 this module's own system writes no intent at all:
+//! `assist_drive` is gone. [`choose_target`] is what had to stay of it, because
+//! the lock is the finger's (a tap) and the soft target needs the camera (what is
+//! on the screen).
 //!
 //! Without [`Assist`] (the Classic scheme) none of this runs and the
 //! controls behave as before. [`sync_assist`] adds it to, or takes it from,
@@ -121,7 +134,7 @@ use crate::ai::{AiBlackboard, OrderCommand, OrderGiver, OrderIds, OrderQueue, Pl
 use flatbt_bevy::prelude::{Behavior, BehaviorCommands};
 use crate::car::CarRadius;
 use crate::car::control::{AutoAimVisible, Team};
-use crate::controls::{DeviceSystems, LocalPlayer, NoInput, PlayerIntent, reach};
+use crate::controls::{DeviceSystems, LocalPlayer};
 use crate::explosion::{Explosive, Health};
 use crate::gadget::accelerator::Accelerator;
 use crate::gadget::{Linkable, Magnet};
@@ -129,7 +142,7 @@ use crate::render::camera::MainCamera;
 use crate::settings::{ControlScheme, Settings};
 use crate::weapon::aim_help::in_view;
 use crate::weapon::model::{Kind, closer_by_chebyshev};
-use crate::weapon::{IgnoresWeapons, PlayerEnergy, Weapon};
+use crate::weapon::{IgnoresWeapons, Weapon};
 
 pub use crate::ai::fire_blocks::{PULSE_SECS, fires_on_pulse, lead_point};
 /// A lock outlives the gun's range by this factor.
@@ -201,18 +214,11 @@ pub struct Assist {
     /// A `GoTo` that was refused (no way there): the point and the seconds
     /// its red marker has left ([`goto`]).
     pub refused: Option<(Vec2, f32)>,
-    /// Fire at the locked explosive is held: the car is within its blast
-    /// ([`context::holds_fire`]).
-    pub too_close: bool,
-    /// Auto-fire is paused for want of energy ([`energy`]).
-    pub dry: bool,
-    /// Seconds to the next accurate-shot pulse.
-    pulse: f32,
 }
 
 impl Default for Assist {
     fn default() -> Self {
-        Assist { lock: None, soft: None, auto_aim: true, auto_fire: true, refused: None, too_close: false, dry: false, pulse: 0.0 }
+        Assist { lock: None, soft: None, auto_aim: true, auto_fire: true, refused: None }
     }
 }
 
@@ -243,7 +249,7 @@ impl Plugin for AssistPlugin {
                 resolve_taps,
                 apply_commands,
                 goto::note_refusal,
-                assist_drive,
+                choose_target,
             )
                 .chain()
                 .in_set(AssistSystems)
@@ -270,14 +276,6 @@ pub fn aimable(gun: &Weapon) -> bool {
 /// Whether a thing's [`Health`] (if any) is not spent.
 fn thing_alive(health: Option<&Health>) -> bool {
     health.is_none_or(|h| h.hp > 0)
-}
-
-/// An enemy car as the assist sees it.
-#[derive(Clone, Copy, Debug)]
-struct Foe {
-    pos: Vec2,
-    vel: Vec2,
-    radius: f32,
 }
 
 type CarItem<'a> = (Entity, &'a Team, &'a Position, &'a AutoAimVisible, &'a CarRadius, &'a Health, Option<&'a LinearVelocity>);
@@ -592,34 +590,28 @@ pub fn thing_radius(collider: Option<&Collider>) -> f32 {
     collider.map_or(0.5, |c| c.shape_scaled().compute_local_aabb().half_extents().max_element())
 }
 
-/// Layer 2: the assist's state and the stick's intent become the car's
-/// aim and trigger.
+/// Layer 2: the assist's choice of target. The lock holds while its car or
+/// thing lives and is within [`LOCK_RANGE_FACTOR`] times the gun's range; with
+/// no lock (and one of the two toggles on) the soft target is picked, the
+/// nearest enemy car the aim help would take (visible for auto aim, on the
+/// screen, within the gun's range, in sight), kept while it still qualifies.
+/// This is all the assist does of the gun now: the aim, the trigger and what
+/// goes with them are the player's brain's fire reflex
+/// ([`FireReflex`](crate::ai::nodes::FireReflex)), which reads the lock and the
+/// soft target off its blackboard ([`PlayerView`](crate::ai::PlayerView)). The
+/// choice stays here because it is the finger's (a tap's lock) and the
+/// screen's (the camera), and runs every frame, as the finger does.
 #[allow(clippy::type_complexity)]
-pub fn assist_drive(
-    time: Res<Time>,
+pub fn choose_target(
     terrain: Option<Res<crate::ai::SharedTerrain>>,
     cameras: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
-    mut players: Query<(&mut Assist, &mut PlayerIntent, &Weapon, &Position, &Team, &Health, Has<NoInput>, Option<&PlayerEnergy>, Option<&CarRadius>), With<LocalPlayer>>,
+    mut players: Query<(&mut Assist, &Weapon, &Position, &Team, &Health), With<LocalPlayer>>,
     cars: Cars,
-    things: Query<(&Position, Option<&Collider>, Option<&LinearVelocity>, Option<&Health>, Option<&Explosive>), HurtableThing>,
+    things: Query<(&Position, Option<&Health>), HurtableThing>,
 ) {
-    let dt = time.delta_secs();
     let camera = cameras.single().ok();
     let blocked = |a: Vec2, b: Vec2| terrain.as_ref().is_some_and(|t| t.0.line_collides(a, b));
-    let foe_of = |entity: Entity| {
-        cars.get(entity)
-            .ok()
-            .map(|(_, _, at, _, radius, _, vel)| Foe { pos: at.0, vel: vel.map_or(Vec2::ZERO, |v| v.0), radius: radius.0 })
-            .or_else(|| {
-                // A damageable thing: led by its speed if it moves.
-                things.get(entity).ok().map(|(at, collider, vel, ..)| Foe {
-                    pos: at.0,
-                    vel: vel.map_or(Vec2::ZERO, |v| v.0),
-                    radius: thing_radius(collider),
-                })
-            })
-    };
-    for (mut assist, mut intent, gun, position, team, health, off, stored, own_radius) in &mut players {
+    for (mut assist, gun, position, team, health) in &mut players {
         if health.hp <= 0 {
             continue;
         }
@@ -628,7 +620,7 @@ pub fn assist_drive(
         if let Some(lock) = assist.lock {
             let near = |at: Vec2| closer_by_chebyshev(from, at, range * LOCK_RANGE_FACTOR);
             let held = cars.get(lock).is_ok_and(|(_, other, at, _, _, health, _)| is_enemy(team, other, health) && near(at.0))
-                || things.get(lock).is_ok_and(|(at, _, _, health, _)| thing_alive(health) && near(at.0));
+                || things.get(lock).is_ok_and(|(at, health)| thing_alive(health) && near(at.0));
             if !held {
                 assist.lock = None;
             }
@@ -652,55 +644,6 @@ pub fn assist_drive(
         if assist.soft != soft {
             debug!("assist: soft target {:?} -> {:?}", assist.soft, soft);
             assist.soft = soft;
-        }
-        // The Hammer works by itself, and a car nobody drives takes no help.
-        if off || gun.kind.auto_fire() {
-            continue;
-        }
-        // Out of energy, firing would only click (and overload the store).
-        let dry = fire_blocks::energy_paused(&policy, assist.dry, stored.map(|e| &e.0), &gun.options, gun.kind);
-        if assist.dry != dry {
-            debug!("assist: auto-fire {}", if dry { "paused, out of energy" } else { "resumed" });
-            assist.dry = dry;
-        }
-        // Never shoot an explosive while the car is in its blast.
-        let close = assist.target().is_some_and(|t| {
-            things.get(t).is_ok_and(|(at, _, _, _, explosive)| {
-                fire_blocks::blast_held(&policy, assist.too_close, from, own_radius.map_or(0.0, |r| r.0), at.0, explosive.map(|e| e.blast.range))
-            })
-        });
-        if assist.too_close != close {
-            debug!("assist: {} fire, too close to the blast", if close { "holding" } else { "resuming" });
-            assist.too_close = close;
-        }
-        let Some(foe) = assist.target().and_then(foe_of) else {
-            assist.pulse = 0.0;
-            continue;
-        };
-        debug!("assist: target {:?} at {:?}, gun at {:?}, aim_help={}", assist.target(), foe.pos, gun.at, assist.auto_aim);
-        if policy.aim {
-            let aim = fire_blocks::aim_direction(policy.lead, gun.at, foe.pos, foe.vel, gun.options.bullet_speed);
-            if aim != Vec2::ZERO {
-                intent.aim_dir = aim;
-                if !intent.gadget {
-                    intent.look = reach(foe.pos - from);
-                }
-            }
-        }
-        let facts = fire_blocks::Facts {
-            in_reach: fire_blocks::in_reach(&policy, from, foe.pos, range, || blocked(from, foe.pos)),
-            // A gun with a barrel must point at the target; a coil or a wave
-            // has none.
-            pointing: fire_blocks::pointing(&policy, gun.kind.is_complex(), &gun.fire_range(), foe.pos, foe.radius),
-            dry,
-            held: close,
-        };
-        let pull = fire_blocks::pull(&policy, fires_on_pulse(gun.kind), &mut assist.pulse, dt, facts);
-        if pull.fire {
-            intent.fire = true;
-        }
-        if pull.accurate {
-            intent.fire_accurate = true;
         }
     }
 }

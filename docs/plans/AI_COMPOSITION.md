@@ -3,8 +3,9 @@
 Status: agreed design; step 1 (the Orders API), step 2 (priorities and
 preemption), step 3 (the player's blackboard and the manual-stick mask),
 step 4 (the shared fire blocks), step 5a (the player's GoTo as an order),
-step 5b (the player's grab and drop as orders) and step 5c (the player's boost
-as a side order) are built. Supersedes the separate "assist"
+step 5b (the player's grab and drop as orders), step 5c (the player's boost
+as a side order) and step 6 (the player's aim and fire as a reflex of the brain)
+are built. Supersedes the separate "assist"
 machinery of `docs/plans/SMART_CONTROLS.md` in the long run; the Smart
 scheme keeps working while it is moved over step by step.
 
@@ -126,9 +127,9 @@ Built in step 3 (`src/ai/player.rs`); what was decided:
   The write path (`carry_out_player`, over the pure `write_orders`) uses the
   first, `cancel_on_manual` the second. Under a hand the stick the tree
   clears at the end of an action (and the stick a gadget end clears) is not
-  cleared either. The brain only ever raises the trigger for the player (the
-  devices and the assist own its release; an AI car's `carry_out` owns its
-  own).
+  cleared either. The trigger: the brain raises it and, since step 6, lowers
+  what it raised itself unless a hand holds it (see "The player's fire reflex";
+  an AI car's `carry_out` owns its own).
 - **Cancel** ends only `OrderSource::Player` orders (the player's own taps);
   a map's order to the player's car is masked in the write but not ended.
   `OrderOutcome::Cancelled` for each; a cancelled first order interrupts the
@@ -153,8 +154,8 @@ Built in step 5a (`src/ai/nodes/go_to.rs`, `src/assist/goto.rs`,
   adds and removes with the brain, and `set_control` stops): the smallest tree
   that carries out orders, `ExecuteOrders` over the same four order trees as
   the order executor AI's, with `GoToPoint` for the `Move` order. No
-  autonomy: no target finding, no wandering; aim and fire stay `assist_drive`'s
-  until step 6. With an empty queue the tree fails and the car has no `Orders`,
+  autonomy: no target finding, no wandering (aim and fire were `assist_drive`'s
+  until step 6, which gave them a lane of this tree). With an empty queue the tree fails and the car has no `Orders`,
   so `carry_out_player` writes nothing and the stick and the trigger stay the
   devices' and the assist's (`tests/assist_goto.rs`). A map's order given to
   the player's car is now carried out too (before, it was kept and never run);
@@ -362,6 +363,94 @@ extra of the old job (`Assist::boost`, `assist_boost`) lives now is the table in
   `ClearOrders`, which the old job knew nothing of (nothing sends it to the
   player's car).
 
+## The player's fire reflex (step 6)
+
+Built in step 6 (`src/ai/nodes/reflex.rs`, `src/ai/nodes/alongside.rs`,
+`src/ai/player.rs`, `src/assist/mod.rs`, `tests/assist_fire.rs`); what was
+decided. Where each branch of the old `assist_drive` went is the table in the
+module doc of `ai/nodes/reflex.rs`.
+
+- **What is left of the assist, and why.** `assist_drive` is gone; nothing of the
+  assist writes the car's intent any more. `assist::choose_target` stayed: the
+  lock's upkeep (dropped when the target dies, changes team or is out of twice
+  the gun's range) and the soft target (the nearest enemy that is visible for
+  auto aim, **on the screen**, in range and in sight, kept while it qualifies).
+  It needs the camera (`in_view`), and the lock is the finger's: the choice is
+  the assist's, as the task fixed it, and the brain reads it off the blackboard.
+  It still runs every frame in `PreUpdate`, as the finger does; the reflex reads
+  the result in the next fixed step.
+- **A third lane of `Alongside`.** The reflex is an action (`FireReflex`) in the
+  tree's third lane, `alongside(main, side, reflex)`: entered afresh whenever it
+  is not running and ticked every step while it runs, whatever the orders do. It
+  never ends while the car has a gun; with no gun it fails and the tree is as
+  it was (no orders, nothing written). The three lanes' acts are laid over each
+  other in `Orders::then` (main, reflex, side), so a go-to's stick, the reflex's
+  aim and trigger and a boost's button meet in one `Orders` and one write.
+- **Aim and fire are never masked** (`masked`): a manual stick, a hand on the
+  gadget's button, a go-to, a grab or a boost leave the reflex alone, and it
+  leaves them alone (`tests/assist_goto.rs`, `assist_magnet.rs`,
+  `assist_boost.rs`, `assist_fire.rs`). The one interaction is the old one: the
+  camera does not lean to the target (`Orders::look`) while the gadget's button is
+  down, the gadget's aim being what it looks along (`write_orders`, after the
+  gadget block, checks `written.gadget`).
+- **New `Orders` fields**: `held` (the trigger without the accurate pull: a
+  Minigun's), `accurate` (the pulse alone) and `look` (the camera's lean). `fire`
+  stays what it was, both flags, so the enemies' nodes are untouched (the tests
+  `ai_*` stay green); `carry_out` honours the new ones too, so a tree that wrote
+  them for an AI car would not lose them.
+- **What the blackboard carries for it** (`PlayerView`, filled by `gather_player`
+  after the gather): `target: Option<AimTarget>` (the lock, else the soft target,
+  with where it is, its speed, its size and its blast range, read off the world
+  now, so a target that has gone is `None`), `gun: Option<GunView>` (the pivot
+  the aim is taken from, the kind and the options), `auto_aim`, `auto_fire`, `off`
+  ([`NoInput`]), the energy as before; and what the reflex keeps,
+  `reflex: ReflexState { dry, too_close, pulse }`, which were `Assist::{dry,
+  too_close, pulse}`. The lock ring reads `too_close` off the blackboard
+  (`view.rs`: it dims while the car is in the blast).
+- **Trigger ownership (rethought).** The step-3 rule was "the brain only ever
+  raises the trigger for the player; the devices and the assist own its release".
+  The assist no longer writes, and the release by the devices is only per frame:
+  in a frame with two fixed steps a trigger the brain raised in the first would
+  stay for the second after its target had died (and `hold_brain_stick` puts the
+  trigger back in the frames with no step, so it could carry into one). The new
+  owner: **the brain lowers the trigger it raised itself** (`PlayerView::held_fire`,
+  `Flags::fire_held`): in a step that does not hold it again, with no hand on it
+  (`Manual::fire`, noted by `note_manual_input` from the intent the devices wrote,
+  before anything is put back), `write_orders` lowers it. A hand's own trigger is
+  never lowered; the devices' per-frame write remains the release at the frame's
+  end; the accurate pull (`fire_accurate`) is a pulse the gun takes and is never
+  lowered by the brain. The brain's trigger is `Orders::trigger()`
+  (`fire || held`) or a thinking pass's `Fire!`.
+- **Frames with no fixed step.** `hold_brain_stick` (assist chain, after
+  `note_manual_input`) also puts back the aim, the camera's lean (unless the
+  gadget's button is down) and the trigger the reflex wrote
+  (`held_aim`, `held_look`, `held_fire`), so that the camera and anything else
+  that reads them in `Update` see no flicker at 30 Hz (`tests/assist_fire.rs`,
+  `assist_goto.rs`). When the reflex has none to write any more, the devices'
+  aim and lean noted before the put-back (`device_aim`, `device_look`) are
+  written back, so a lost target gives the aim to the hand at once rather than
+  for a frame later.
+- **Time.** The reflex counts in fixed steps (`bb.step`): the pulse beat of 0.3 s
+  is nine steps at 30 Hz and eighteen at 60 Hz, the same time. The old system
+  counted frames; a frame with two steps counted once.
+- **Ordering.** `note_manual_input` must read the trigger before
+  `hold_brain_stick` puts it back (it does: the chain's order); `gather_player`
+  runs after the gather and before the tree (the target and the gun are read in
+  the step they are used in); the tree now always has a saved invocation while the
+  car has a gun (the reflex lane runs), so it is resumed on the steps between its
+  thinks (every 0.25 s, and at once when an order interrupts) where, with no
+  order, every step used to start it afresh; the main lane still is entered
+  afresh each step while nothing runs in it, as it was beside a boost. A car
+  with no gun (no reflex) and no order is as before: the tree fails, no `Orders`.
+- **Differences a player could feel**: the aim, the trigger and the pulses are
+  written in the fixed step, not each frame (a frame with no step shows the last
+  step's, put back); the target is read in the fixed step after the assist
+  chose it, so it is as fresh as the step and not the frame start; the pulse
+  beat is in steps; and a lock's `too_close` ring state comes from the step. The
+  rules (the lead, reach, pointing, pulses, energy pause with its hysteresis, the
+  blast hold with its gap, the Hammer and `NoInput` left alone) are the old
+  ones through the same shared blocks. Nothing else.
+
 ## Shared fire blocks
 
 Built in step 4 (`src/ai/fire_blocks.rs`, `tests/fire_blocks.rs`); a pure
@@ -430,7 +519,7 @@ queue and the API, and can adopt the rest later.
 5. The player's GoTo as an order through the brain (**5a built**); then
    grab and drop (**5b built**); then boost (**5c built**). Each keeps its documented extras (refusal
    ring, pending wait, release window); the assist tests stay green.
-6. Firing as a reflex block replaces the rest of `assist_drive`.
+6. Firing as a reflex block replaces the rest of `assist_drive`. **Built.**
 7. The autonomous player: a planner issuing orders, and an autoplay run of
    the campaign that reports which maps it passes.
 

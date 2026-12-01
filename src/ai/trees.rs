@@ -553,7 +553,7 @@ use super::nodes::{
     AimToTarget, DropByChainGadget, FireToTarget, GrabByChainGadget, PositionFn, execute_orders, executing_drop, Flocking, FollowBy, Idle, alert_friends, find_nearest_enemy, find_nearest_leader, fire_now, get_target_from_variables,
     MoveBase, MoveInInitDirection, MoveTowardsTargetNoPath, MoveToPoint, MoveToRandomVisiblePosition, Power,
     Runaway, Scanning, SimpleFollowByTarget, sleep, stop_moving, TriggerMapAction, TryFireToAnyone, all, optional,
-    BoostByHand, DropByHand, GoToPoint, GrabByHand, act, alongside, never, time_limit, timer, while_target_alive,
+    BoostByHand, DropByHand, FireReflex, GoToPoint, GrabByHand, act, alongside, never, time_limit, timer, while_target_alive,
 };
 use super::order_queue::OrderKind;
 use crate::button::PRESS_AFTER;
@@ -1104,21 +1104,30 @@ pub fn order_executor_ai() -> impl BehaviorNode<AiBlackboard, Orders> {
 /// line where the graph has no way, arrival within the car's radius), and the
 /// cargo orders, which are the hand's ([`GrabByHand`], [`DropByHand`]: the
 /// player drives, the hand works the magnet). No
-/// autonomy: no target finding, no wandering; aim and fire stay the
-/// assist's. With no order it fails and writes nothing, so the car's intent
-/// stays the devices' and the assist's (`ai::player::carry_out_player`).
-/// Beside it, in a lane of its own, the player's side order, the boost
-/// ([`BoostByHand`], step 5c): [`alongside`] runs it with the first order, so
-/// a boost never takes the place of a drive or a grab.
-/// `docs/plans/AI_COMPOSITION.md`, step 5.
+/// autonomy: no target finding, no wandering. Beside it, in a lane of its own,
+/// the player's side order, the boost ([`BoostByHand`], step 5c): [`alongside`]
+/// runs it with the first order, so a boost never takes the place of a drive or
+/// a grab. And in a third lane, every step whatever the orders do, the reflex
+/// that is the player's aim and trigger ([`FireReflex`], step 6, at the
+/// target the assist chose); with no order and no gun the tree fails and
+/// writes nothing, so the car's intent stays the devices' and the assist's
+/// (`ai::player::carry_out_player`).
+/// `docs/plans/AI_COMPOSITION.md`, steps 5 and 6.
 pub fn player_ai() -> impl BehaviorNode<AiBlackboard, Orders> {
     named(
         "PlayerOrders",
         alongside(
             execute_orders(player_move_order(), player_drop_order(), player_grab_order(), press_button()),
             player_boost_order(),
+            player_fire_reflex(),
         ),
     )
+}
+
+/// The player's reflex: [`FireReflex`], ticked every step beside the orders
+/// (step 6).
+pub fn player_fire_reflex() -> impl BehaviorNode<AiBlackboard, Orders> {
+    named("PlayerFireReflex", act(FireReflex))
 }
 
 /// The player's `Boost` side order: [`BoostByHand`].

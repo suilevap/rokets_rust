@@ -5,8 +5,9 @@ discussion) is built in layers so that an AI player can later drive the same
 commands a finger does (`src/assist/mod.rs` has the design):
 
 1. input produces `PlayerCommand`s (`Commanded` messages);
-2. the `Assist` component on the player's car turns its state and the manual
-   stick into the car's `PlayerIntent`;
+2. the `Assist` component on the player's car keeps the target the finger
+   chose (and the soft one); the player's brain turns the commands (orders) and
+   that target, with the manual stick, into the car's `PlayerIntent`;
 3. an AI player emits the same commands instead of a finger.
 
 ## Steps
@@ -15,8 +16,10 @@ commands a finger does (`src/assist/mod.rs` has the design):
    `auto_aim`, `tap_to_go`, the Options tab.
 2. **Lock, aim, fire** (done): one drag is the relative stick;
    a tap on an enemy is `LockTarget`, a tap on empty ground `ClearTarget`;
-   `Assist` aims and fires at the lock or, with none, at the nearest enemy in
-   sight; a lock marker; the mouse's short left click is a tap on desktop
+   the car aims and fires at the lock or, with none, at the nearest enemy in
+   sight (since `docs/plans/AI_COMPOSITION.md` step 6 that is the player's
+   brain's fire reflex, `ai/nodes/reflex.rs`, at the target `assist::choose_target`
+   keeps); a lock marker; the mouse's short left click is a tap on desktop
    (`--controls smart`, `?controls=smart`).
 3. **Tap to grab and drop** (done): a tap on a box is `Grab(Entity)`, a
    tap on the ground while something is towed is `DropAt(Vec2)`
@@ -276,9 +279,10 @@ targetable."
      `CancelCargo` (the first tap's pending grab) then `LockTarget`. The rule
      "a double tap on a thing is that tap twice" stays for everything else (a
      box, an enemy, the own car).
-- **Safety, whatever the lock came from**: the assist never fires at an
-  explosive while the car is within its blast plus own radius plus 1 unit
-  (`context::holds_fire`; `Assist::too_close`); it resumes 0.5 units farther
+- **Safety, whatever the lock came from**: the car never fires at an
+  explosive while it is within its blast plus own radius plus 1 unit
+  (`context::holds_fire`; the fire reflex's `ReflexState::too_close` on the
+  blackboard, which was `Assist::too_close`); it resumes 0.5 units farther
   out (a gap, so the trigger does not flicker). The aim stays on it, and the
   lock ring dims while fire is held. Not covered: a chain through further red
   boxes (their blasts set each other off), a blast reaching the car through
@@ -295,7 +299,8 @@ targetable."
 The player's shots draw on `Energy` (`weapon/model.rs`: a store of 1 that
 refills 0.5 a second a second after the last spend; a pull without enough
 overloads it, clicks, and locks the gun until it is over half). A finger
-cannot watch the bar, so `assist::energy` does:
+cannot watch the bar, so `assist::energy` does (the player's fire reflex asks
+it every step; its state is `ReflexState::dry`, once `Assist::dry`):
 
 - **Pause** auto-fire (locked or soft target alike) when the gun is
   overloaded or the bar holds less than one shot (`Options::energy`, at most
@@ -310,3 +315,30 @@ cannot watch the bar, so `assist::energy` does:
   difference "no energy check before auto-firing".
 - Not done: the Hammer (works by itself); a Laser held through its own empty
   bar stops by the same rule, it is not warned beforehand.
+
+## Choices made in step 6 (the fire reflex)
+
+The aim, the trigger and the accurate-shot pulses are no longer the assist's:
+`docs/plans/AI_COMPOSITION.md`, "The player's fire reflex (step 6)", has the
+design and `ai/nodes/reflex.rs` the table of where each branch of `assist_drive`
+went. For the Smart scheme:
+
+- **Same feel.** The aim at the lock or the soft target (led for flying bullets,
+  from the gun's pivot), the camera's lean, the trigger when the gun points at it
+  in range and in sight, the pulses every 0.3 s for the Railgun, rockets and
+  Shotgun, the energy pause and its hysteresis, the blast hold with its gap, the
+  Hammer and a car nobody drives left alone: the old rules, through the same
+  shared blocks.
+- **The finger's part stays.** Taps, `Commanded`, the lock and its upkeep, the
+  soft target (it needs the screen), the rings: `assist::choose_target` and the
+  tap layer. A test or an AI player still drives the Smart scheme by messages
+  (`tests/assist.rs`); the car's gun then answers in the next fixed step.
+- **Beside everything.** The reflex runs during a go-to, a grab, a drop and a
+  boost, and under a manual stick: aim and fire are never masked. While the
+  gadget's button is down the camera follows the gadget's aim, not the target.
+- **Written in the fixed step**, put back between steps (no flicker at 30 Hz);
+  the pulses and the pauses are counted in steps.
+- **The trigger** is lowered by whoever raised it: the brain lowers its own
+  unless a hand holds it; the devices' per-frame write is the release at the
+  frame's end.
+

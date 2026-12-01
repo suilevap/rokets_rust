@@ -19,7 +19,7 @@
 //! | [`blackboard`] | [`AiBlackboard`]: what the trees read and write | `AiBlackboard` |
 //! | [`nodes`] | the shared nodes: `timer` (`ThinkTimer`), `while_target_alive`, `All`, `Optional`, `FindNearestEnemy`, `FireToTarget`, `MoveBase`, `MoveToPoint`, `FollowBy`, … | `BTLib`, `BTActions/*` |
 //! | [`trees`] | the trees put together from them: `TurretAi`, `ChaserAi`, `FollowPathAi`, `AttackerAiVer2`, `ZombieFlocking`, `HammerAi`, … and their subtrees | `BTActionFactory` |
-//! | [`player`] | the player's car in the brain while the Smart scheme is on: [`PlayerBrain`], its blackboard's [`PlayerView`], the manual-stick mask ([`player::masks_movement`], [`player::write_orders`]) and `OrderOutcome::Cancelled`; its tree ([`trees::player_ai`]: `ExecuteOrders`, no autonomy) carries out the player's orders, the Smart scheme's `GoTo` ([`nodes::GoToPoint`]), grab and drop ([`nodes::GrabByHand`], [`nodes::DropByHand`]) and, beside the first order, its boost ([`nodes::BoostByHand`], a side order: [`nodes::Alongside`]), and [`player::carry_out_player`] writes them into the intent | (new) |
+//! | [`player`] | the player's car in the brain while the Smart scheme is on: [`PlayerBrain`], its blackboard's [`PlayerView`], the manual-stick mask ([`player::masks_movement`], [`player::write_orders`]) and `OrderOutcome::Cancelled`; its tree ([`trees::player_ai`]: `ExecuteOrders`, no autonomy) carries out the player's orders, the Smart scheme's `GoTo` ([`nodes::GoToPoint`]), grab and drop ([`nodes::GrabByHand`], [`nodes::DropByHand`]) and, beside the first order, its boost ([`nodes::BoostByHand`], a side order: [`nodes::Alongside`]), and, every step beside them, its aim and trigger ([`nodes::FireReflex`], never masked), and [`player::carry_out_player`] writes them into the intent | (new) |
 //! | [`order_queue`] | the Orders API: [`GiveOrder`] (with an [`OrderMode`], priorities by [`OrderSource`], preemption: [`OrderSuspended`], [`OrderResumed`]), [`ClearOrders`], [`CancelOrders`] (one source's orders withdrawn), [`OrderEnded`], the [`OrderQueue`] component, the map's order actions (`MoveOrder`, `AIClearOrders`) | `OrdersManager`, `ActionRunner.MoveOrderRun`, `AIClearOrdersRun` |
 //! | [`navigation`] | [`Navigation`]: the map's navigation graph ([`crate::map::nav`]) as a resource, `SetPath`, `--nav` | `MapManager._navigation`, `ActionRunner.SetPathRun` |
 //! | [`fire_blocks`] | the shared blocks for acquiring a target, aiming and firing, over plain data, with a [`fire_blocks::FirePolicy`] for what differs between the enemies and the Smart player (`FireToTarget`'s aim and trigger, `FindNearestEnemy`'s nearest pick, the assist's lead, reach, pointing, pulses, energy pause, blast safety) | (new; `FireToTarget`, `TargetInFireRange`) |
@@ -211,7 +211,7 @@ pub use order_queue::{
     OrderResumed, OrderSource, OrderSuspended, OrderSystems,
 };
 pub use orders::{GadgetButton, Orders};
-pub use player::{BoostView, HeldButton, Manual, PlayerBrain, PlayerView};
+pub use player::{AimTarget, BoostView, GunView, HeldButton, Manual, PlayerBrain, PlayerView, ReflexState};
 
 pub struct AiPlugin;
 
@@ -643,8 +643,8 @@ pub fn carry_out(mut brains: Query<(&mut PlayerIntent, Option<&Orders>, &Health,
         // (`Control.Fire &= ~FireType.Shoot` takes it after).
         // `Fire = Shoot` from a thinking pass (`Fire!`).
         let pulled = blackboard.bypass_change_detection().take_trigger() && health.hp > 0 && !inactive;
-        set(&mut intent.fire, orders.fire || pulled);
-        set(&mut intent.fire_accurate, orders.fire || pulled);
+        set(&mut intent.fire, orders.trigger() || pulled);
+        set(&mut intent.fire_accurate, orders.pulls_accurate() || pulled);
         // An action that ended let the stick go (`Control.ClearAxis`); what a
         // tick wrote after that stands.
         let cleared = blackboard.bypass_change_detection().take_stick_cleared();

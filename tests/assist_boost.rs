@@ -45,7 +45,10 @@ use tilerider::gadget::{Linkable, Magnet};
 use tilerider::map::grid::MapGrid;
 use tilerider::settings::{ControlScheme, Settings};
 use tilerider::units::CellSize;
-use tilerider::weapon::PlayerEnergy;
+use tilerider::weapon::model::{Kind, MINIGUN};
+use tilerider::weapon::{PlayerEnergy, Weapon};
+use rand::SeedableRng;
+use rand::rngs::SmallRng;
 
 const DT: f32 = 1.0 / 60.0;
 /// How fast a full stick drives the car, units a second.
@@ -233,6 +236,9 @@ fn devices(pushed: Res<Pushed>, mut cars: Query<&mut PlayerIntent, With<LocalPla
         intent.gadget_at = None;
         intent.gadget_dir = None;
         intent.look = Vec2::ZERO;
+        // No hand on the gun.
+        intent.fire = false;
+        intent.aim_dir = Vec2::ZERO;
     }
 }
 
@@ -1000,4 +1006,34 @@ fn the_brains_button_stays_in_frames_with_no_fixed_step() {
     assert!(ended);
     assert_eq!(boosts(&app), 1);
     assert!(!intent(&app, car).gadget);
+}
+
+#[test]
+fn the_fire_reflex_aims_and_fires_while_the_brain_holds_the_boost_button() {
+    // Step 6: the gun is a lane of the brain beside the boost's (a side
+    // order): the button is the boost's, the aim and the trigger the reflex's;
+    // the camera does not lean while the button is down (a boost has no aim to
+    // lean along), as before.
+    let mut app = smart_app();
+    let car = player(&mut app, true);
+    let gun = Weapon::new(Kind::Minigun, MINIGUN, Vec2::ZERO, Vec2::ONE, true, &mut SmallRng::seed_from_u64(1));
+    app.world_mut().entity_mut(car).insert(gun);
+    app.world_mut().get_mut::<Weapon>(car).unwrap().direction = std::f32::consts::FRAC_PI_2;
+    let foe = enemy_at(&mut app, Vec2::new(0.0, 12.0));
+    command(&mut app, car, PlayerCommand::LockTarget(foe));
+    run(&mut app, 0.1);
+    command(&mut app, car, PlayerCommand::Boost);
+    let mut held = 0;
+    for frame in 0..8 {
+        app.update();
+        let i = intent(&app, car);
+        if !i.gadget {
+            continue;
+        }
+        held += 1;
+        assert!(i.aim_dir.distance(Vec2::Y) < 1e-4, "frame {frame}: the gun is on the enemy while the button is down: {i:?}");
+        assert!(i.fire, "frame {frame}: and fires");
+        assert_eq!(i.look, Vec2::ZERO, "frame {frame}: no lean under the button");
+    }
+    assert!(held >= 3, "the boost's button was held for a while: {held}");
 }

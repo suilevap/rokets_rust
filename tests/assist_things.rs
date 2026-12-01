@@ -2,30 +2,24 @@
 //! grabs ([`tilerider::assist::context`]), what a lock on a thing does, and
 //! the rule that never shoots an explosive from inside its blast.
 
-use std::time::Duration;
-
 use avian2d::prelude::Position;
 use bevy::math::Vec2;
 use bevy::prelude::*;
-use bevy::time::TimeUpdateStrategy;
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
-use tilerider::assist::context::{Choice, NEAR, choose, holds_fire, safe_distance};
-use tilerider::actions::{ActionsPlugin, CurrentActions, Variables};
-use tilerider::ai::order_queue::OrdersPlugin;
 use tilerider::ai::OrderQueue;
+use tilerider::assist::context::{Choice, NEAR, choose, holds_fire, safe_distance};
 use tilerider::assist::magnet::cargo_order;
-use tilerider::assist::{Assist, AssistPlugin, Commanded, PlayerCommand, Tapped};
+use tilerider::assist::{Commanded, PlayerCommand, Tapped};
 use tilerider::car::CarRadius;
 use tilerider::car::control::{AutoAimVisible, Team};
-use tilerider::controls::{LocalPlayer, PlayerIntent};
 use tilerider::explosion::{Blast, Explosive, Health, Trigger};
 use tilerider::gadget::{Linkable, Magnet};
-use tilerider::settings::{ControlScheme, Settings};
 use tilerider::weapon::Weapon;
-use tilerider::weapon::model::{HAMMER, Kind, MINIGUN, Options};
+use tilerider::weapon::model::{HAMMER, Kind, MINIGUN};
 
-const DT: f32 = 1.0 / 60.0;
+#[path = "common/smart.rs"]
+mod smart;
+use smart::{DT, assist, brain, intent, point, weapon};
+
 const BLAST: f32 = 5.0;
 
 // ---- the choice, as plain numbers ----
@@ -89,36 +83,15 @@ fn the_hold_has_a_gap_before_fire_resumes() {
 
 // ---- the assist in an app ----
 
+/// The Smart scheme's app, the whole chain: the assist's commands give orders
+/// the player's brain carries out, and its fire reflex shoots.
 fn app() -> App {
-    let mut settings = Settings::default();
-    settings.control_scheme = ControlScheme::Smart;
-    let mut app = App::new();
-    // The orders the assist gives are applied to the car's queue (nothing
-    // carries them out here).
-    app.add_plugins((MinimalPlugins, ActionsPlugin, OrdersPlugin))
-        .insert_resource(Time::<Fixed>::from_hz(60.0))
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(DT)))
-        .init_resource::<Variables>()
-        .insert_resource(CurrentActions(Default::default()))
-        .insert_resource(settings)
-        .add_plugins(AssistPlugin);
-    app.update();
-    app
-}
-
-fn weapon(kind: Kind, options: Options) -> Weapon {
-    Weapon::new(kind, options, Vec2::ZERO, Vec2::ONE, true, &mut SmallRng::seed_from_u64(1))
+    smart::smart_app()
 }
 
 /// The player's car at the origin; `gun` and `magnet` say what it carries.
 fn player(app: &mut App, gun: Option<Weapon>, magnet: bool) -> Entity {
-    let car = app
-        .world_mut()
-        .spawn((LocalPlayer, PlayerIntent::default(), Position(Vec2::ZERO), Team(0), Health::full(100), AutoAimVisible(true), CarRadius(1.0), Assist::default()))
-        .id();
-    if let Some(gun) = gun {
-        app.world_mut().entity_mut(car).insert(gun);
-    }
+    let car = smart::player(app, gun);
     if magnet {
         app.world_mut().entity_mut(car).insert(Magnet::new(Vec2::ZERO));
     }
@@ -144,12 +117,13 @@ fn enemy(app: &mut App, at: Vec2) -> Entity {
     app.world_mut().spawn((Team(1), Position(at), AutoAimVisible(true), CarRadius(1.0), Health::full(10))).id()
 }
 
-fn assist(app: &App, car: Entity) -> Assist {
-    app.world().get::<Assist>(car).unwrap().clone()
+fn fires(app: &App, car: Entity) -> bool {
+    intent(app, car).fire
 }
 
-fn fires(app: &App, car: Entity) -> bool {
-    app.world().get::<PlayerIntent>(car).unwrap().fire
+/// Fire at the target is held back for the car's safety (the lock ring dims).
+fn too_close(app: &App, car: Entity) -> bool {
+    brain(app, car).player.reflex.too_close
 }
 
 /// `wait` seconds, then a tap on the ground; the commands it led to.
@@ -164,13 +138,8 @@ fn tap(app: &mut App, ground: Vec2, wait: f32) -> Vec<PlayerCommand> {
 }
 
 /// A frame as the devices leave it: nothing pressed.
-fn frame(app: &mut App, car: Entity) {
-    *app.world_mut().get_mut::<PlayerIntent>(car).unwrap() = PlayerIntent::default();
+fn frame(app: &mut App, _car: Entity) {
     app.update();
-}
-
-fn point(app: &mut App, car: Entity, angle: f32) {
-    app.world_mut().get_mut::<Weapon>(car).unwrap().direction = angle;
 }
 
 #[test]
@@ -325,7 +294,7 @@ fn fire_at_an_explosive_is_held_while_the_car_is_in_its_blast_and_resumes_clear_
         frame(&mut app, car);
         assert_eq!(assist(&app, car).lock, Some(thing));
         assert!(!fires(&app, car), "6 units off: inside 7");
-        assert!(assist(&app, car).too_close);
+        assert!(too_close(&app, car));
         // Backing off to just beyond the safe distance is not enough yet.
         app.world_mut().get_mut::<Position>(car).unwrap().0 = Vec2::new(0.0, 6.0 - safe - 0.2);
         frame(&mut app, car);
@@ -333,7 +302,7 @@ fn fire_at_an_explosive_is_held_while_the_car_is_in_its_blast_and_resumes_clear_
         app.world_mut().get_mut::<Position>(car).unwrap().0 = Vec2::new(0.0, 6.0 - safe - 0.7);
         frame(&mut app, car);
         assert!(fires(&app, car), "clear: firing resumes");
-        assert!(!assist(&app, car).too_close);
+        assert!(!too_close(&app, car));
         // And at the edge it does not flicker back at once.
         app.world_mut().get_mut::<Position>(car).unwrap().0 = Vec2::new(0.0, 6.0 - safe + 0.2);
         frame(&mut app, car);

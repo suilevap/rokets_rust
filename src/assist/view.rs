@@ -90,12 +90,15 @@ fn show_marker(
     map: Res<LoadedMap>,
     quad: Res<UnitQuad>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    players: Query<&Assist, With<LocalPlayer>>,
+    players: Query<(&Assist, Option<&AiBlackboard>), With<LocalPlayer>>,
     cars: Query<(&Position, Option<&CarRadius>, Option<&Collider>)>,
     mut markers: Query<(Entity, &mut Transform, &mut Visibility, &mut SpriteTint), With<LockMarker>>,
 ) {
-    let aimed = players.iter().find_map(|a| {
-        let (target, alpha) = a.lock.map(|e| (e, if a.too_close { HELD_ALPHA } else { LOCK_ALPHA })).or(a.soft.map(|e| (e, SOFT_ALPHA)))?;
+    let aimed = players.iter().find_map(|(a, brain)| {
+        // The fire reflex holds fire at a locked explosive while the car is in
+        // its blast ([`PlayerView::reflex`](crate::ai::PlayerView)).
+        let held = brain.is_some_and(|b| b.player.reflex.too_close);
+        let (target, alpha) = a.lock.map(|e| (e, if held { HELD_ALPHA } else { LOCK_ALPHA })).or(a.soft.map(|e| (e, SOFT_ALPHA)))?;
         cars.get(target).ok().map(|(at, radius, collider)| (at.0, radius.map_or_else(|| super::thing_radius(collider), |r| r.0), alpha))
     });
     let Some((_, mut transform, mut visibility, mut tint)) = markers.iter_mut().next() else {
