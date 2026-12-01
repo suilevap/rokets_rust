@@ -9,7 +9,7 @@
 //! `MoveCargo` in the car's queue, [`super::magnet::cargo_order`]) has its own
 //! green ring, on the thing to grab or at the point to drop it (fainter while
 //! the hand is not on the button: it waits for the car to come in reach); the same ring closes on the player's own car while a
-//! boost holds the accelerator's button. A drive to a point (`goto`) has a
+//! boost is in hand (the player's `Boost` in the queue, [`super::boost::boosting`]). A drive to a point (`goto`) has a
 //! blue ring at its destination (while the player has a `Move` order); a point that was refused (no way there) gets
 //! a red one for a moment.
 
@@ -17,6 +17,7 @@ use bevy::prelude::*;
 use avian2d::prelude::{Collider, Position};
 
 use super::Assist;
+use super::boost;
 use super::magnet::{CargoOrder, cargo_order};
 use crate::ai::{AiBlackboard, OrderQueue};
 use crate::car::CarRadius;
@@ -136,13 +137,12 @@ fn show_marker(
 /// (`PlayerView::hand`: waiting for the car to come in reach).
 fn cargo_ring(
     car: Entity,
-    assist: &Assist,
     orders: Option<&OrderQueue>,
     brain: Option<&AiBlackboard>,
     things: &Query<(&Position, Option<&Collider>, Option<&CarRadius>)>,
 ) -> Option<(Vec2, f32, f32)> {
     // A boost in hand: the ring on the player's own car.
-    if assist.boost.is_some() {
+    if orders.is_some_and(boost::boosting) {
         let (at, _, radius) = things.get(car).ok()?;
         return Some((at.0, radius.map_or(DEFAULT_CARGO, |r| r.0) * 2.0 * CARGO_SIZE, CARGO_ALPHA));
     }
@@ -169,7 +169,7 @@ fn show_cargo_marker(
     things: Query<(&Position, Option<&Collider>, Option<&CarRadius>)>,
     mut markers: Query<(&mut Transform, &mut Visibility, &mut SpriteTint), With<CargoMarker>>,
 ) {
-    let ring = players.iter().find_map(|(car, a, orders, brain)| cargo_ring(car, a, orders, brain, &things));
+    let ring = players.iter().find_map(|(car, _, orders, brain)| cargo_ring(car, orders, brain, &things));
     let Some((mut transform, mut visibility, mut tint)) = markers.iter_mut().next() else {
         if ring.is_some()
             && let Some(info) = map.sprites.get(RING)

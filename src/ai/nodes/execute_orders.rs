@@ -80,13 +80,16 @@ fn is_first(queue: &OrderQueue, order: &Order) -> bool {
     queue.peek().is_some_and(|first| first.id == order.id)
 }
 
-/// Which of the four trees carries out an order.
-fn tree_of(order: &Order) -> usize {
+/// Which of the four trees carries out an order. A side order
+/// ([`OrderKind::alongside`]) is no business of this node (the queue never
+/// gives one as the first order): it has none.
+fn tree_of(order: &Order) -> Option<usize> {
     match order.kind {
-        OrderKind::Move { .. } => 0,
-        OrderKind::MoveCargo { .. } => 1,
-        OrderKind::GrabCargo { .. } => 2,
-        OrderKind::PressButton { .. } => 3,
+        OrderKind::Move { .. } => Some(0),
+        OrderKind::MoveCargo { .. } => Some(1),
+        OrderKind::GrabCargo { .. } => Some(2),
+        OrderKind::PressButton { .. } => Some(3),
+        OrderKind::Boost => None,
     }
 }
 
@@ -173,10 +176,11 @@ where
             };
         }
         let result = match tree_of(&order) {
-            0 => run!(0),
-            1 => run!(1),
-            2 => run!(2),
-            _ => run!(3),
+            Some(0) => run!(0),
+            Some(1) => run!(1),
+            Some(2) => run!(2),
+            Some(_) => run!(3),
+            None => NodeResult::Failure,
         };
         if !result.is_running() && is_first(&bb.order_queue, &order) {
             bb.end_order(matches!(result, NodeResult::Success));
@@ -187,7 +191,7 @@ where
     fn inspect(&self, state: Option<&Self::State>, memory: &Self::Memory, inspector: &mut dyn Inspector) {
         let node = NodeInfo::new("execute_orders", state.is_some());
         inspector.node(node, |inspector| {
-            let running = state.and_then(|s| s.order.as_ref()).map(tree_of);
+            let running = state.and_then(|s| s.order.as_ref()).and_then(tree_of);
             let of = |n: usize| state.filter(|_| running == Some(n));
             BtNode::<AiBlackboard, Orders>::inspect(&self.trees.0, of(0).map(|s| &s.trees.0), &memory.0, inspector);
             BtNode::<AiBlackboard, Orders>::inspect(&self.trees.1, of(1).map(|s| &s.trees.1), &memory.1, inspector);

@@ -33,6 +33,8 @@
 //! | [`Power`], [`FireNow`], [`AlertFriends`] | the `Power`, `Fire!` and `Uii` actions of `BTActionFactory.ZombieFlocking` |
 //! | [`ExecuteOrders`] | `BTActions/ExecuteOrders` (a `BTLib.DynamicNode` over `OrdersManager`) |
 //! | [`GrabByChainGadget`], [`DropByChainGadget`] | `BTActions/GrabByChainGadget`, `DropByChainGadget`: work the magnet |
+//! | [`Alongside`] | (new) the first order's tree and, beside it, the side lane's (the player's boost) ([`alongside`]) |
+//! | [`BoostByHand`] | (new) the player's `Boost` side order: the accelerator's button held until the gadget has worked, a device's hand winning ([`boost`]) |
 //! | [`GrabByHand`], [`DropByHand`] | (new) the player's `GrabCargo` and `MoveCargo` orders: the same button rules with a wait for the player to drive in reach, a time-out and a manual hand that wins ([`hand`]) |
 //!
 //! The rest of `BTActions/` (`FindAngleNearestEnemy`,
@@ -40,6 +42,8 @@
 //! comes with the trees that use it (`docs/BACKLOG.md` lists which).
 
 mod actions;
+pub mod alongside;
+pub mod boost;
 mod cargo;
 mod condition;
 mod execute_orders;
@@ -67,4 +71,6 @@ pub use path::{
 };
 pub use go_to::{Driving, Finish, GoToPoint, Going, REPLAN_SECS, STUCK_DIST, STUCK_SECS, Scene, Step, TIMEOUT_SECS, plan_drive, step};
 pub use act::act;
+pub use alongside::{Alongside, alongside};
+pub use boost::BoostByHand;
 pub use hand::{DropByHand, GrabByHand};

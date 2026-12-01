@@ -69,6 +69,22 @@
 //!   [`CancelOrders`]: see [`player`](super::player)) and `TimedOut` (the
 //!   player's `Move` ran out of its 30 s).
 //!
+//! # Side orders
+//!
+//! One kind of order does not go in the line of the others: the player's
+//! `Boost` ([`OrderKind::alongside`]; `docs/plans/AI_COMPOSITION.md`, step 5c).
+//! It is a few steps' work on the gadget's button, and the car goes on
+//! driving meanwhile, so it must not take the place of a drive or a grab. The
+//! queue keeps it with the rest ([`OrderQueue::iter`], ended and cleared by id
+//! as any order) but it is a lane of its own: [`OrderQueue::peek`], the order
+//! to carry out, never returns it ([`OrderQueue::peek_alongside`] does), so
+//! giving one suspends, supersedes and interrupts nothing, a `Replace` drops
+//! only the source's other side orders (and a `Replace` of an ordinary order
+//! leaves the side ones), [`CancelOrders`] leaves them, and the player's tree
+//! carries it out beside the first order ([`Alongside`](super::nodes::Alongside)).
+//! The source and mode a side order is given with are still the plain ones
+//! (`Player`, `Queue`).
+//!
 //! # Priorities and preemption
 //!
 //! The queue is kept ordered by [`OrderSource::priority`] (`Planner` <
@@ -272,6 +288,10 @@ pub enum OrderKind {
     GrabCargo { cargo: Entity },
     /// `PressButtonOrder`: `CreatePressButtonBehaviour`.
     PressButton { button: Entity },
+    /// (New) the player's boost: hold the accelerator's button until the
+    /// gadget has worked. A **side order** ([`alongside`](Self::alongside)): it
+    /// is carried out beside the first order and never takes its place.
+    Boost,
 }
 
 impl OrderKind {
@@ -279,6 +299,19 @@ impl OrderKind {
     /// cargo orders).
     pub fn holds_gadget(&self) -> bool {
         matches!(self, OrderKind::MoveCargo { .. } | OrderKind::GrabCargo { .. })
+    }
+
+    /// Whether this is a **side order**: one that is carried out *beside* the
+    /// car's first order, in a lane of its own, not in its place. The queue's
+    /// first order ([`OrderQueue::peek`]) is never one, so a side order never
+    /// suspends, supersedes or interrupts the order in hand and is never
+    /// suspended by one: the boost is a few steps' work on the gadget's button
+    /// and must not drop a drive (`docs/plans/AI_COMPOSITION.md`, step 5c).
+    /// The player's tree runs the side lane ([`Alongside`](super::nodes::Alongside));
+    /// no other tree does, so a side order given to another car is never
+    /// carried out.
+    pub fn alongside(&self) -> bool {
+        matches!(self, OrderKind::Boost)
     }
 
     /// Whether the player's brain, carrying the order out, drives the car
@@ -298,7 +331,7 @@ impl OrderKind {
     /// gather keeps an eye on for the tree.
     pub fn subject(&self) -> Option<Entity> {
         match *self {
-            OrderKind::Move { .. } => None,
+            OrderKind::Move { .. } | OrderKind::Boost => None,
             OrderKind::MoveCargo { cargo, .. } | OrderKind::GrabCargo { cargo } => Some(cargo),
             OrderKind::PressButton { button } => Some(button),
         }
@@ -324,7 +357,8 @@ pub struct Order {
 #[component(on_remove = report_gone)]
 pub struct OrderQueue {
     /// Ordered by [`OrderSource::priority`], high first, first come first
-    /// within one.
+    /// within one. The side orders ([`OrderKind::alongside`]) are in it too,
+    /// but [`peek`](Self::peek) skips them: they are a lane of their own.
     queue: VecDeque<Order>,
     /// The orders that were first, were displaced by a higher one and still
     /// wait: [`OrderResumed`] is told when one is first again.
@@ -363,18 +397,22 @@ impl OrderQueue {
     /// before it (it stays queued and is not ended), or **superseded** when
     /// `Replace` dropped it.
     pub fn give(&mut self, order: Order, mode: OrderMode) -> Given {
-        let before = self.queue.front().map(|o| o.id);
-        let mut given = Given { interrupts: mode == OrderMode::Replace, ..Given::default() };
+        let before = self.peek().map(|o| o.id);
+        let side = order.kind.alongside();
+        // A side order is no business of the order in hand: a `Replace` of one
+        // drops the source's side orders only, and never interrupts the tree.
+        let mut given = Given { interrupts: mode == OrderMode::Replace && !side, ..Given::default() };
         if mode == OrderMode::Replace {
             let all: Vec<Order> = self.queue.drain(..).collect();
-            let (gone, kept): (Vec<Order>, Vec<Order>) = all.into_iter().partition(|o| o.source == order.source);
+            let (gone, kept): (Vec<Order>, Vec<Order>) =
+                all.into_iter().partition(|o| o.source == order.source && o.kind.alongside() == side);
             self.queue = kept.into();
             given.superseded = gone;
             self.suspended.retain(|id| self.queue.iter().any(|o| o.id == *id));
         }
         self.insert(order);
         if let Some(before) = before
-            && self.queue.front().map(|o| o.id) != Some(before)
+            && self.peek().map(|o| o.id) != Some(before)
         {
             given.interrupts = true;
             if self.queue.iter().any(|o| o.id == before) {
@@ -396,14 +434,26 @@ impl OrderQueue {
     /// The first order, if it is one that was suspended: it is no longer, and
     /// is returned (it is resumed).
     pub fn take_resumed(&mut self) -> Option<OrderId> {
-        let first = self.queue.front()?.id;
+        let first = self.peek()?.id;
         let at = self.suspended.iter().position(|id| *id == first)?;
         Some(self.suspended.remove(at))
     }
 
-    /// `PeekOrder`: the order to carry out, if any.
+    /// `PeekOrder`: the order to carry out, if any. A side order
+    /// ([`OrderKind::alongside`]) is never it: [`peek_alongside`](Self::peek_alongside).
     pub fn peek(&self) -> Option<&Order> {
-        self.queue.front()
+        self.queue.iter().find(|o| !o.kind.alongside())
+    }
+
+    /// The side order to carry out beside [`peek`](Self::peek)'s, if any: the
+    /// first of the side lane.
+    pub fn peek_alongside(&self) -> Option<&Order> {
+        self.queue.iter().find(|o| o.kind.alongside())
+    }
+
+    /// Whether the queue holds the order called `id`.
+    pub fn contains(&self, id: OrderId) -> bool {
+        self.queue.iter().any(|o| o.id == id)
     }
 
     /// Every order, first to last.
@@ -416,7 +466,7 @@ impl OrderQueue {
     /// `RemoveOnSuccess` when `ok`, `Infinite` never) and returned then.
     /// Nothing with no order.
     pub fn end(&mut self, ok: bool) -> Option<Order> {
-        let id = self.queue.front()?.id;
+        let id = self.peek()?.id;
         self.end_order(id, ok)
     }
 
@@ -491,7 +541,9 @@ pub struct ClearOrders {
 }
 
 /// Every order of `source` that `car` still holds is withdrawn (each ends
-/// [`OrderOutcome::Cancelled`]); the other sources' orders stay. The tree
+/// [`OrderOutcome::Cancelled`]); the other sources' orders stay, and so do the
+/// source's side orders ([`OrderKind::alongside`]: a boost in hand is not the
+/// drive or the grab being given up). The tree
 /// drops what it was doing for them and thinks at once, and an order that
 /// was suspended and is first now resumes. The player's `CancelGoTo` is one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -780,10 +832,10 @@ fn apply_orders(
             OrderCommand::Cancel(CancelOrders { car, source }) => {
                 if let Ok((Some(mut queue), mut brain)) = cars.get_mut(car) {
                     let brain = brain.as_mut().map(|b| b.bypass_change_detection());
-                    cancel_orders(car, &mut queue, brain, |o| o.source == source, &mut ended, &mut resumed);
+                    cancel_orders(car, &mut queue, brain, |o| o.source == source && !o.kind.alongside(), &mut ended, &mut resumed);
                 }
                 if let Some(queue) = fresh.get_mut(&car) {
-                    cancel_orders(car, queue, None, |o| o.source == source, &mut ended, &mut resumed);
+                    cancel_orders(car, queue, None, |o| o.source == source && !o.kind.alongside(), &mut ended, &mut resumed);
                 }
             }
         }

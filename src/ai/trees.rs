@@ -553,7 +553,7 @@ use super::nodes::{
     AimToTarget, DropByChainGadget, FireToTarget, GrabByChainGadget, PositionFn, execute_orders, executing_drop, Flocking, FollowBy, Idle, alert_friends, find_nearest_enemy, find_nearest_leader, fire_now, get_target_from_variables,
     MoveBase, MoveInInitDirection, MoveTowardsTargetNoPath, MoveToPoint, MoveToRandomVisiblePosition, Power,
     Runaway, Scanning, SimpleFollowByTarget, sleep, stop_moving, TriggerMapAction, TryFireToAnyone, all, optional,
-    DropByHand, GoToPoint, GrabByHand, act, never, time_limit, timer, while_target_alive,
+    BoostByHand, DropByHand, GoToPoint, GrabByHand, act, alongside, never, time_limit, timer, while_target_alive,
 };
 use super::order_queue::OrderKind;
 use crate::button::PRESS_AFTER;
@@ -1107,9 +1107,23 @@ pub fn order_executor_ai() -> impl BehaviorNode<AiBlackboard, Orders> {
 /// autonomy: no target finding, no wandering; aim and fire stay the
 /// assist's. With no order it fails and writes nothing, so the car's intent
 /// stays the devices' and the assist's (`ai::player::carry_out_player`).
+/// Beside it, in a lane of its own, the player's side order, the boost
+/// ([`BoostByHand`], step 5c): [`alongside`] runs it with the first order, so
+/// a boost never takes the place of a drive or a grab.
 /// `docs/plans/AI_COMPOSITION.md`, step 5.
 pub fn player_ai() -> impl BehaviorNode<AiBlackboard, Orders> {
-    named("PlayerOrders", execute_orders(player_move_order(), player_drop_order(), player_grab_order(), press_button()))
+    named(
+        "PlayerOrders",
+        alongside(
+            execute_orders(player_move_order(), player_drop_order(), player_grab_order(), press_button()),
+            player_boost_order(),
+        ),
+    )
+}
+
+/// The player's `Boost` side order: [`BoostByHand`].
+pub fn player_boost_order() -> impl BehaviorNode<AiBlackboard, Orders> {
+    named("PlayerBoostOrder", act(BoostByHand))
 }
 
 /// The player's `Move` order: [`GoToPoint`].
