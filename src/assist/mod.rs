@@ -82,9 +82,12 @@
 //!   marker, for the player to drive in range. [`PlayerCommand::CancelCargo`]
 //!   withdraws it.
 //!
-//! - **Accelerator** ([`boost`]): [`PlayerCommand::Boost`] holds the
-//!   gadget's button until the gadget has worked (its own charge time),
-//!   then lets go. Refused unless the energy is whole.
+//! - **Accelerator** ([`boost`]): [`PlayerCommand::Boost`] gives the car a
+//!   `Boost` order of the player's, a side order carried out beside the
+//!   first (never in its place) by the player's brain
+//!   ([`crate::ai::nodes::BoostByHand`]): it holds the gadget's button until
+//!   the gadget has worked (its own charge time), then lets go. Refused unless
+//!   the energy is whole.
 //!
 //! - **Go to** ([`goto`]): [`PlayerCommand::GoTo`] gives the car an order, a
 //!   `Move` of the player's that replaces the one in hand, which the
@@ -195,8 +198,6 @@ pub struct Assist {
     pub auto_aim: bool,
     /// Fire at the target (`Settings::auto_fire`).
     pub auto_fire: bool,
-    /// The accelerator's button is in the assist's hand ([`boost`]).
-    pub boost: Option<boost::Boosting>,
     /// A `GoTo` that was refused (no way there): the point and the seconds
     /// its red marker has left ([`goto`]).
     pub refused: Option<(Vec2, f32)>,
@@ -211,7 +212,7 @@ pub struct Assist {
 
 impl Default for Assist {
     fn default() -> Self {
-        Assist { lock: None, soft: None, auto_aim: true, auto_fire: true, boost: None, refused: None, too_close: false, dry: false, pulse: 0.0 }
+        Assist { lock: None, soft: None, auto_aim: true, auto_fire: true, refused: None, too_close: false, dry: false, pulse: 0.0 }
     }
 }
 
@@ -243,7 +244,6 @@ impl Plugin for AssistPlugin {
                 apply_commands,
                 goto::note_refusal,
                 assist_drive,
-                boost::assist_boost,
             )
                 .chain()
                 .in_set(AssistSystems)
@@ -377,7 +377,7 @@ fn assist_from(settings: Option<&Settings>) -> Assist {
 /// first was *plain ground* too: nothing under the finger, not the own car,
 /// nothing on the rope. A double tap on an enemy, a box or the own car means
 /// that tap twice (harmless: the lock, the grab and the cargo job are
-/// replaced by the same, a second boost is refused as the energy is spent),
+/// replaced by the same, a second boost is refused as one is in hand, or as the energy is spent),
 /// and with something towed it is a drop twice, never a drive (a `GoTo` with
 /// cargo on the rope, a drop's job pending, would fight the magnet). A third
 /// tap starts afresh. Off with `Settings::tap_to_go`. A tap on the own car
@@ -529,14 +529,14 @@ pub fn resolve_taps(
 #[allow(clippy::type_complexity)]
 pub fn apply_commands(
     mut commands: MessageReader<Commanded>,
-    mut assists: Query<(&mut Assist, &Team, Option<&Magnet>, Option<&Accelerator>, &Health)>,
+    mut assists: Query<(&mut Assist, &Team, Option<&Magnet>, Option<&Accelerator>, &Health, Option<&OrderQueue>)>,
     cars: Query<(&Team, &Health)>,
     linkable: Query<(), With<Linkable>>,
     hurtable: Query<Option<&Health>, HurtableThing>,
     mut orders: OrderGiver,
 ) {
     for Commanded { car, command } in commands.read() {
-        let Ok((mut assist, team, magnet, accelerator, own_health)) = assists.get_mut(*car) else {
+        let Ok((mut assist, team, magnet, accelerator, own_health, queue)) = assists.get_mut(*car) else {
             continue;
         };
         match *command {
@@ -578,9 +578,9 @@ pub fn apply_commands(
             }
             PlayerCommand::CancelGoTo => goto::cancel_orders(&mut orders, *car),
             PlayerCommand::Boost => {
-                if accelerator.is_some_and(Accelerator::ready) && assist.boost.is_none() && own_health.hp > 0 {
+                if accelerator.is_some_and(Accelerator::ready) && !queue.is_some_and(boost::boosting) && own_health.hp > 0 {
                     debug!("assist: boost");
-                    assist.boost = Some(boost::Boosting::default());
+                    boost::give_order(&mut orders, *car);
                 }
             }
         }

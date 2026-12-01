@@ -10,9 +10,10 @@
 //! order trees, with no autonomy of its own. The player's `GoTo` is an order
 //! of its (`assist::goto`), carried out by the tree, and so are its grab and
 //! drop (`assist::magnet`: [`GrabByHand`](super::nodes::GrabByHand),
-//! [`DropByHand`](super::nodes::DropByHand)); the Smart scheme's other jobs
-//! (the boost, aim and fire) still write the intent themselves
-//! ([`crate::assist`]) until they move over too. With no order the tree fails
+//! [`DropByHand`](super::nodes::DropByHand)) and its boost (`assist::boost`:
+//! [`BoostByHand`](super::nodes::BoostByHand), a side order that runs beside the
+//! first); the Smart scheme's other jobs (aim and fire) still write the intent
+//! themselves ([`crate::assist`]) until they move over too. With no order the tree fails
 //! and writes nothing: the intent is the devices' and the assist's.
 //!
 //! # The marker
@@ -38,7 +39,9 @@
 //!   [`gather_player`]), what the shared block that acquires targets will
 //!   start from;
 //! - the energy store's level and whether the gun is overloaded, which the
-//!   fire policy (a pause while the gun cannot pay) reads.
+//!   fire policy (a pause while the gun cannot pay) reads;
+//! - the accelerator's `ready` and `active` ([`BoostView`]), which the boost
+//!   reads.
 //!
 //! The gadget's state is the [`magnet`](AiBlackboard::magnet) every car
 //! has.
@@ -101,6 +104,7 @@ use crate::assist::Assist;
 use crate::controls::{IntentSystems, NoInput, PlayerIntent};
 use crate::explosion::Health;
 use crate::gadget::GadgetSystems;
+use crate::gadget::accelerator::Accelerator;
 use crate::weapon::PlayerEnergy;
 
 /// Marks the player's car while it has a blackboard (the Smart scheme is
@@ -165,14 +169,33 @@ pub struct PlayerView {
     /// when it wrote none): [`hold_brain_stick`] puts it back in the
     /// frames the devices have zeroed it.
     pub held: Vec2,
-    /// The way the brain aimed the gadget with its button held in the last
-    /// fixed step (`None`: it did not hold it): [`hold_brain_stick`] puts the
-    /// button, the aim and the camera's look back in the frames the devices
-    /// have let them go.
-    pub held_gadget: Option<Vec2>,
-    /// The brain's hand is on the magnet's button: its cargo order held it or
-    /// let go of it in the last fixed step (what the cargo ring shows).
+    /// The gadget's button as the brain held it in the last fixed step (`None`:
+    /// it did not hold it): [`hold_brain_stick`] puts the button, its aim and
+    /// the camera's look back in the frames the devices have let them go.
+    pub held_gadget: Option<HeldButton>,
+    /// The brain's hand is on the gadget's button: its cargo order or its
+    /// boost held it or let go of it in the last fixed step (what the cargo
+    /// ring shows).
     pub hand: bool,
+    /// The accelerator, if the car has one: what the boost reads of it.
+    pub boost: Option<BoostView>,
+}
+
+/// The gadget's button held by the brain: where it aims, if it aims at all (the
+/// magnet does, the accelerator's boost does not).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HeldButton {
+    /// A way, length 0..1 of the reach (`Orders::gadget_dir`).
+    pub aim: Option<Vec2>,
+}
+
+/// What the accelerator says (`Accelerator::ready`, `active`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BoostView {
+    /// The energy is whole: the boost would be a full one.
+    pub ready: bool,
+    /// The gadget has worked for this hold.
+    pub active: bool,
 }
 
 /// What the store says ([`PlayerEnergy`]).
@@ -231,7 +254,10 @@ pub fn write_orders(intent: &mut PlayerIntent, orders: &Orders, manual: Manual, 
         {
             written.look = dir;
         }
-        if masked(manual, Channel::Movement) {
+        // Not the stick of a hand, and not the one the brain drives with this
+        // step either (a boost beside a drive: the gadget's end is no end of
+        // the drive).
+        if masked(manual, Channel::Movement) || orders.move_dir.is_some() {
             written.move_dir = stick;
         }
     }
@@ -254,11 +280,11 @@ pub fn note_manual_input(mut cars: Query<(&PlayerIntent, &mut AiBlackboard), Wit
     }
 }
 
-/// Copies what the player's blackboard has of the assist and the energy
-/// store into it, after the gather.
+/// Copies what the player's blackboard has of the assist, the energy store and
+/// the accelerator into it, after the gather.
 #[allow(clippy::type_complexity)]
-pub fn gather_player(mut cars: Query<(&mut AiBlackboard, Option<&Assist>, Option<&PlayerEnergy>), With<PlayerBrain>>) {
-    for (mut brain, assist, energy) in &mut cars {
+pub fn gather_player(mut cars: Query<(&mut AiBlackboard, Option<&Assist>, Option<&PlayerEnergy>, Option<&Accelerator>), With<PlayerBrain>>) {
+    for (mut brain, assist, energy, accelerator) in &mut cars {
         let view = PlayerView {
             manual: brain.player.manual,
             lock: assist.and_then(|a| a.lock),
@@ -267,6 +293,7 @@ pub fn gather_player(mut cars: Query<(&mut AiBlackboard, Option<&Assist>, Option
             held: brain.player.held,
             held_gadget: brain.player.held_gadget,
             hand: brain.player.hand,
+            boost: accelerator.map(|a| BoostView { ready: a.ready(), active: a.active() }),
         };
         if brain.player != view {
             brain.bypass_change_detection().player = view;
@@ -350,7 +377,7 @@ pub fn carry_out_player(mut cars: Query<(&mut PlayerIntent, Option<&Orders>, &He
         // Whether the brain holds the gadget's button now, and where it aims
         // (for [`hold_brain_stick`]), and whether its hand is on it at all.
         let writes = !masked(brain.player.manual, Channel::Gadget) && !flags.gadget_cancel;
-        let held_gadget = (writes && orders.gadget == Some(GadgetButton::Hold)).then(|| orders.gadget_dir.unwrap_or(Vec2::ZERO));
+        let held_gadget = (writes && orders.gadget == Some(GadgetButton::Hold)).then_some(HeldButton { aim: orders.gadget_dir });
         let hand = writes && orders.gadget.is_some();
         if brain.player.held_gadget != held_gadget {
             brain.player.held_gadget = held_gadget;
@@ -382,14 +409,22 @@ pub fn hold_brain_stick(mut cars: Query<(&mut PlayerIntent, &AiBlackboard), With
         if view.held != Vec2::ZERO && !view.manual.stick && intent.move_dir != view.held {
             intent.move_dir = view.held;
         }
-        if let Some(dir) = view.held_gadget
+        if let Some(held) = view.held_gadget
             && !view.manual.gadget
-            && (!intent.gadget || intent.gadget_dir != Some(dir) || intent.gadget_at.is_some() || intent.look != dir)
         {
-            intent.gadget = true;
-            intent.gadget_dir = Some(dir);
-            intent.gadget_at = None;
-            intent.look = dir;
+            match held.aim {
+                Some(dir) => {
+                    if !intent.gadget || intent.gadget_dir != Some(dir) || intent.gadget_at.is_some() || intent.look != dir {
+                        intent.gadget = true;
+                        intent.gadget_dir = Some(dir);
+                        intent.gadget_at = None;
+                        intent.look = dir;
+                    }
+                }
+                // A button with no aim (the accelerator's): only the button.
+                None if !intent.gadget => intent.gadget = true,
+                None => {}
+            }
         }
     }
 }

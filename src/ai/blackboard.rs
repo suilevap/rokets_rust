@@ -843,6 +843,18 @@ impl AiBlackboard {
         self.order_queue.end(ok);
     }
 
+    /// [`end_order`](Self::end_order) for the side order in hand
+    /// ([`OrderQueue::peek_alongside`]: the player's boost): it has ended,
+    /// `ok` or not, and is dropped from the copy as its removal rule says and
+    /// noted for the car's own queue.
+    pub fn end_alongside(&mut self, ok: bool) {
+        if let Some(order) = self.order_queue.peek_alongside() {
+            let id = order.id;
+            self.order_ends.push((id, if ok { OrderEnd::Done } else { OrderEnd::Failed }));
+            self.order_queue.end_order(id, ok);
+        }
+    }
+
     /// The action carrying out an order gave up on its time limit: the order
     /// it ends next is told [`OrderOutcome::TimedOut`](super::OrderOutcome)
     /// instead of `Failed`.

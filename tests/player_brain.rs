@@ -61,6 +61,8 @@ fn a_manual_stick_masks_the_orders_that_drive_and_no_others() {
         (OrderKind::MoveCargo { cargo: id(7), to: Vec2::ZERO, radius: 1.0, drop_at: None }, false),
         (OrderKind::PressButton { button: id(8) }, true),
         (OrderKind::GrabCargo { cargo: id(7) }, false),
+        // A side order works the gadget's button beside the drive.
+        (OrderKind::Boost, false),
     ];
     for (kind, drives) in kinds {
         assert_eq!(masks_movement(true, kind), drives, "{kind:?} by hand");
@@ -122,6 +124,18 @@ fn a_gadget_end_clears_the_stick_unless_a_hand_is_on_it() {
     let mut intent = PlayerIntent { move_dir: Vec2::X, gadget: true, ..default() };
     write_orders(&mut intent, &end, Manual { stick: true, gadget: false }, Flags::default());
     assert_eq!((intent.gadget, intent.move_dir), (false, Vec2::X), "the button goes, the hand's stick stays");
+}
+
+#[test]
+fn a_gadget_end_leaves_the_stick_the_brain_drives_with_in_the_same_step() {
+    // A boost beside a drive: the button is let go, the drive is not.
+    let end = Orders { gadget: Some(GadgetButton::Release), move_dir: Some(Vec2::Y), ..default() };
+    let mut intent = PlayerIntent { move_dir: Vec2::X, gadget: true, ..default() };
+    write_orders(&mut intent, &end, Manual::default(), Flags::default());
+    assert_eq!((intent.gadget, intent.move_dir), (false, Vec2::Y));
+    let mut intent = PlayerIntent { move_dir: Vec2::X, gadget: true, ..default() };
+    write_orders(&mut intent, &end, Manual::default(), Flags { gadget_cancel: true, ..default() });
+    assert_eq!((intent.gadget, intent.gadget_cancel, intent.move_dir), (false, true, Vec2::Y));
 }
 
 #[test]

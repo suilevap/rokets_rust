@@ -2,8 +2,9 @@
 
 Status: agreed design; step 1 (the Orders API), step 2 (priorities and
 preemption), step 3 (the player's blackboard and the manual-stick mask),
-step 4 (the shared fire blocks), step 5a (the player's GoTo as an order)
-and step 5b (the player's grab and drop as orders) are built. Supersedes the separate "assist"
+step 4 (the shared fire blocks), step 5a (the player's GoTo as an order),
+step 5b (the player's grab and drop as orders) and step 5c (the player's boost
+as a side order) are built. Supersedes the separate "assist"
 machinery of `docs/plans/SMART_CONTROLS.md` in the long run; the Smart
 scheme keeps working while it is moved over step by step.
 
@@ -141,7 +142,7 @@ Built in step 3 (`src/ai/player.rs`); what was decided:
   Since step 5a the car has a tree (below); step 3 had none.
 - A GoTo, grab or boost that moves to the brain in step 5 should keep its
   own `manual` test off `PlayerView::manual`: the GoTo's is the stick (5a), the
-  grab and drop's the gadget's button (5b); the boost's is next.
+  grab and drop's the gadget's button (5b), the boost's the same (5c).
 
 ## The player's GoTo (step 5a)
 
@@ -291,6 +292,76 @@ Built in step 5b (`src/ai/nodes/hand.rs`, `src/assist/magnet.rs`,
   fixed step, not each frame. Nothing else: the waits, windows, rules and rings
   are the job's.
 
+## The player's boost (step 5c)
+
+Built in step 5c (`src/ai/nodes/boost.rs`, `src/ai/nodes/alongside.rs`,
+`src/assist/boost.rs`, `tests/assist_boost.rs`); what was decided. Where each
+extra of the old job (`Assist::boost`, `assist_boost`) lives now is the table in
+`assist/boost.rs`.
+
+- **The mode and priority decision: a side order.** A tap's `GoTo`, grab or drop
+  is a `Replace` of the player's one current order, so a boost given the same
+  way would cancel a drive or a grab (the old job ran beside them). It is not
+  given that way, and it is not queued behind the drive either (it would wait
+  for the arrival). `OrderKind::Boost` is a **side order** (`OrderKind::alongside`):
+  given as `OrderSource::Player`, `OrderMode::Queue`, `RemoveOnTry`, kept in the
+  car's queue but in a lane of its own. `OrderQueue::peek`, the order to carry
+  out, skips it (`peek_alongside` finds it), so a boost suspends, supersedes and
+  interrupts nothing, and nothing suspends it; a `Replace` drops only the
+  source's orders of its own lane (a new go-to leaves the boost, a `Replace` of a
+  boost leaves the drive), and `CancelOrders` (`CancelGoTo`, `CancelCargo`)
+  leaves the lane too, as the old job was never touched by them. What ends a boost
+  is its own work, `ClearOrders` (`Cleared`), a manual hand on the gadget button
+  (`Failed`), and the car dying or going unused (`Cancelled`, by
+  `cancel_on_manual`, which takes every player order). A manual stick does not
+  end it (`OrderKind::drives` is false for it). The other choice, one current
+  order for the boost as well, was rejected: a boost in the middle of a drive
+  would have stopped the car for a quarter of a second and dropped the go-to.
+- **The tree runs two lanes** (`nodes::Alongside`, the root of `trees::player_ai`
+  now): the first child is the `ExecuteOrders` of before, entered as the root
+  was (resumed while it runs, afresh when it does not), the second the side
+  lane's `BoostByHand`, started from the first side order and ticked every step,
+  its order ended by `AiBlackboard::end_alongside` (replayed on the component by
+  `finish_orders` as any end). The acts are written together (`Orders::then`,
+  the gadget over the stick). A side order that has left the queue while its
+  action runs drops it and asks the gadget to be let go (`release_gadget`: a
+  cancel if the car holds the button). flatbt has no parallel node, only the
+  action-level `All`, so this is a node of our own; its children keep their own
+  state, and nothing else in any tree changed (`ExecuteOrders` only learned that
+  a side order is never its first: `tree_of` has no tree for it).
+- **`BoostByHand`** holds the old pure `step` over a `Scene`, tests and all. The
+  accelerator's `ready` and `active` are on the player's blackboard
+  (`PlayerView::boost`, filled by `gather_player`). Ends: `Done` is `Done`;
+  `Gone` (a device holds the button, or the car lost the accelerator),
+  `NotReady` and `Failed` (held `HOLD_MAX` without the gadget working, with the
+  cancel) are `Failed`. The refusal stays at the command (`apply_commands` gives
+  no order unless the accelerator is ready, nor while one is in hand), and
+  `NotReady` is still the first step only: an energy that goes while the button
+  is down does not stop the hold, as before.
+- **The button** is written by `carry_out_player` through the mask's gadget
+  channel (a hand on the button wins, the brain's writes and cancel are
+  dropped). `hold_brain_stick` keeps the button in frames with no fixed step;
+  the boost has no aim, so `PlayerView::held_gadget` is now a `HeldButton { aim:
+  Option<Vec2> }` and only an aimed one sets `gadget_dir` and the camera's look
+  (the magnet's did, a boost must not centre the camera for a quarter of a
+  second).
+- **A gadget's end no longer clears the stick the brain drives with**
+  (`write_orders`): the end of a gadget clears the stick (`Control.ClearAxis`),
+  which for the magnet's hand never mattered (it writes no stick) and for a
+  boost beside a go-to would have zeroed the drive for the step it lets go. A
+  stick the brain writes in the same step stays; a hand's stick is kept as before.
+- **The view** reads the queue (`boost::boosting`: the player's `Boost`) as the
+  rings read the other orders; `Assist::boost` and `assist_boost` are gone.
+- **Differences a player could feel**: the button goes down in the fixed step of
+  the frame of the tap (the old job wrote it in the frame, the gadget saw it in
+  the same step: no change in the time the gadget works), the car goes on driving
+  under a boost whatever it is doing (the old job did, too), a boost no longer
+  ends when the player's own drive ends, and a second tap in the same frame as a
+  first is queued and fails as `NotReady` (the old job refused it; the energy
+  is spent by then in both). A boost is also cancelled when the car is given
+  `ClearOrders`, which the old job knew nothing of (nothing sends it to the
+  player's car).
+
 ## Shared fire blocks
 
 Built in step 4 (`src/ai/fire_blocks.rs`, `tests/fire_blocks.rs`); a pure
@@ -357,7 +428,7 @@ queue and the API, and can adopt the rest later.
 4. Shared blocks for acquiring a target, aiming and firing (`FirePolicy`),
    taken out of `assist_drive` and the AI's fire nodes. **Built.**
 5. The player's GoTo as an order through the brain (**5a built**); then
-   grab and drop (**5b built**); then boost. Each keeps its documented extras (refusal
+   grab and drop (**5b built**); then boost (**5c built**). Each keeps its documented extras (refusal
    ring, pending wait, release window); the assist tests stay green.
 6. Firing as a reflex block replaces the rest of `assist_drive`.
 7. The autonomous player: a planner issuing orders, and an autoplay run of

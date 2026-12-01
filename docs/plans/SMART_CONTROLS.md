@@ -116,10 +116,13 @@ commands a finger does (`src/assist/mod.rs` has the design):
   job up while something is towed, where any ground tap is a drop; what is on
   the rope stays, there is no drop "at the car"); otherwise nothing (the lock
   stays, no clear).
-- **The job** (`assist/boost.rs`, `Assist::boost`): hold the gadget button
-  until `Accelerator::active()` says it has worked (its own `CHARGE`, 0.25 s,
-  read off the gadget, not copied), then let go; at most `CHARGE + 0.5` s,
-  then let go and cancel. A pure `step` over a `Scene`, as the magnet's.
+- **The job** (an order since step 5c of `docs/plans/AI_COMPOSITION.md`:
+  `OrderKind::Boost`, a side order of the player's carried out beside the order
+  in hand by `ai::nodes::BoostByHand`; `assist/boost.rs` gives it): hold the
+  gadget button until `Accelerator::active()` says it has worked (its own
+  `CHARGE`, 0.25 s, read off the gadget, not copied), then let go; at most
+  `CHARGE + 0.5` s, then let go and cancel. A pure `step` over a `Scene`, as
+  the magnet's. It never replaces a drive or a grab in hand.
 - **Not ready is refused**: a press without the whole energy bar only
   fizzles (a quarter of the boost, no blast, a ping), which a tap would
   never mean, so `apply_commands` ignores `Boost` unless
@@ -174,8 +177,8 @@ commands a finger does (`src/assist/mod.rs` has the design):
   player's orders `Cancelled`). A single tap elsewhere does not cancel the
   drive (it clears the lock, as ever); a new `GoTo` replaces it
   (`Superseded`). A dead car or one nobody drives drops it (`Cancelled`).
-- **Independent of the rest**: auto-aim and fire and the accelerator's job
-  run as before; the drive only writes `move_dir`. (Since step 5b the
+- **Independent of the rest**: auto-aim and fire run as before, and the
+  accelerator's job (a side order since step 5c) runs beside the drive; the drive only writes `move_dir`. (Since step 5b the
   magnet's job is an order of the player's too, which a `GoTo` replaces and
   vice versa: one current order. The taps never had both: the tap that
   starts a drive gives a pending grab up.)
