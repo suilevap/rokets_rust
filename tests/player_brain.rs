@@ -56,7 +56,9 @@ fn mv(x: f32) -> OrderKind {
 fn a_manual_stick_masks_the_orders_that_drive_and_no_others() {
     let kinds = [
         (mv(1.0), true),
-        (OrderKind::MoveCargo { cargo: id(7), to: Vec2::ZERO, radius: 1.0, drop_at: None }, true),
+        // The cargo orders work the magnet: the player drives to them
+        // (`GrabByHand`, `DropByHand`), a stick is no end to them.
+        (OrderKind::MoveCargo { cargo: id(7), to: Vec2::ZERO, radius: 1.0, drop_at: None }, false),
         (OrderKind::PressButton { button: id(8) }, true),
         (OrderKind::GrabCargo { cargo: id(7) }, false),
     ];
@@ -386,7 +388,7 @@ fn map_actions_that_adjust_or_equip_an_ai_car_leave_the_players_blackboard_alone
 }
 
 #[test]
-fn a_hand_on_the_stick_cancels_the_players_orders_that_drive() {
+fn a_hand_on_the_stick_cancels_the_players_orders_that_drive_and_no_others() {
     let mut app = world();
     let me = player(&mut app);
     let cargo = car(&mut app, 1007, 5, Vec2::new(6.0, 2.0));
@@ -405,11 +407,11 @@ fn a_hand_on_the_stick_cancels_the_players_orders_that_drive() {
     app.update();
     assert_eq!(
         ended(&mut app),
-        [(go, OrderOutcome::Cancelled), (carry, OrderOutcome::Cancelled), (press, OrderOutcome::Cancelled)],
+        [(go, OrderOutcome::Cancelled), (press, OrderOutcome::Cancelled)],
         "the orders that drive, the player's"
     );
-    assert_eq!(queued(&app, me), [grab, by_map], "a grab drives nothing, and the map's order is not the player's");
-    assert_eq!(bb(&app, me).order_queue.len(), 2, "the tree's copy agrees");
+    assert_eq!(queued(&app, me), [carry, grab, by_map], "the cargo orders drive nothing, and the map's order is not the player's");
+    assert_eq!(bb(&app, me).order_queue.len(), 3, "the tree's copy agrees");
 }
 
 #[test]

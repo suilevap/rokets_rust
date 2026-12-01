@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use flatbt_bevy::prelude::*;
 use tilerider::actions::{ActionsPlugin, CurrentActions, run};
 use tilerider::ai::order_queue::OrdersPlugin;
-use tilerider::ai::trees::order_executor_ai;
+use tilerider::ai::trees::{order_executor_ai, player_ai};
 use tilerider::ai::{
     AiBlackboard, Body, GadgetButton, MagnetState, Navigation, Order, OrderId, OrderIds, OrderKind, OrderMode, OrderQueue, OrderSource, Orders, Thing,
     tick_mode,
@@ -27,6 +27,7 @@ use tilerider::content::actions::defs::OrderType;
 use tilerider::content::map::MapData;
 use tilerider::controls::PlayerIntent;
 use tilerider::game::{LoadedMap, MapId};
+use tilerider::gadget::handling::NEAR;
 use tilerider::gadget::{CHARGE, REACH};
 use tilerider::map::grid::MapGrid;
 use tilerider::map::terrain::Terrain;
@@ -524,6 +525,36 @@ fn the_car_drives_round_a_wall_to_where_it_sees_the_cargo() {
     car.run_until_done(90.0).expect("the order is done");
     assert!(car.towing());
     assert!(!car.bb.line_collides(car.pos, car.cargo.pos), "it grabbed in sight");
+}
+
+#[test]
+fn a_map_cargo_order_is_the_ais_and_the_players_is_the_hands() {
+    // The same cargo, far from the car, the same order: from the map it is
+    // carried out by the AI's nodes, which drive to the cargo and take it; as
+    // the player's (the Smart scheme) by the hand's, which waits for the
+    // player to drive (`docs/plans/AI_COMPOSITION.md`, step 5b). The AI's
+    // trees are not the player's: nothing of the player's rules leaks.
+    let start = at(1.0, 2.0);
+    let far = at(8.0, 2.0);
+    let mut map = rig(ROOM, start);
+    map.cargo.pos = far;
+    map.order(OrderKind::GrabCargo { cargo: id(CARGO) }, OrderType::RemoveOnSuccess);
+    let took = map.run_until_done(60.0).expect("the map's order is done");
+    assert!(map.towing() && map.pos.distance(start) > 3.0, "it drove to the cargo and took it, in {took} s");
+    assert!(map.pos.distance(far) < NEAR);
+    assert_eq!(map.magnet.cancelled, 0);
+
+    let mut hand = Rig::new(player_ai, ROOM, start);
+    hand.cargo.pos = far;
+    hand.give(OrderKind::GrabCargo { cargo: id(CARGO) }, OrderType::RemoveOnTry, OrderSource::Player, OrderMode::Replace);
+    hand.run(5.0);
+    assert_eq!(hand.pos, start, "the hand does not drive");
+    assert!(!hand.intent.gadget && !hand.towing(), "the button waits for the player to come in reach");
+    assert_eq!(hand.bb.order_queue.len(), 1, "and the order is still there");
+    // The player drives in range: now it takes it.
+    hand.pos = far - Vec2::new(5.0, 0.0);
+    assert!(hand.run_until_done(10.0).is_some());
+    assert!(hand.towing());
 }
 
 #[test]

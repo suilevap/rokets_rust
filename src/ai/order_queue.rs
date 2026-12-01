@@ -281,13 +281,17 @@ impl OrderKind {
         matches!(self, OrderKind::MoveCargo { .. } | OrderKind::GrabCargo { .. })
     }
 
-    /// Whether carrying the order out drives the car (writes its stick):
-    /// `Move`, `MoveCargo` (it tows the cargo to the place) and `PressButton`
-    /// (it drives onto the button). `GrabCargo` works the magnet only. A
-    /// player's manual stick ends the orders that drive
+    /// Whether the player's brain, carrying the order out, drives the car
+    /// (writes its stick): `Move` and `PressButton` (it drives onto the
+    /// button). The cargo orders work the magnet only: the player drives the
+    /// car to the cargo or the drop point and the hand waits for it
+    /// ([`GrabByHand`](super::nodes::GrabByHand),
+    /// [`DropByHand`](super::nodes::DropByHand)); the AI's trees for the same
+    /// orders drive, but they are not the player's. A player's manual stick
+    /// ends the orders that drive
     /// ([`masks_movement`](super::player::masks_movement)).
     pub fn drives(&self) -> bool {
-        !matches!(self, OrderKind::GrabCargo { .. })
+        matches!(self, OrderKind::Move { .. } | OrderKind::PressButton { .. })
     }
 
     /// The entity the order is about (the cargo, the button): what the

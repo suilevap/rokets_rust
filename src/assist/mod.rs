@@ -73,10 +73,14 @@
 //! the player's car as the settings say.
 //!
 //! - **Magnet** ([`magnet`]): [`PlayerCommand::Grab`] and
-//!   [`PlayerCommand::DropAt`] become a job that drives the gadget's button
-//!   and aim over several frames, with the enemies' own timings
+//!   [`PlayerCommand::DropAt`] give the car an order, a `GrabCargo` or
+//!   `MoveCargo` of the player's that replaces the one in hand, which the
+//!   player's brain carries out ([`crate::ai::nodes::GrabByHand`],
+//!   [`crate::ai::nodes::DropByHand`]): the gadget's button and aim over
+//!   several steps, with the enemies' own timings
 //!   ([`crate::gadget::handling`]); out of reach it waits, shown by its
-//!   marker, for the player to drive in range.
+//!   marker, for the player to drive in range. [`PlayerCommand::CancelCargo`]
+//!   withdraws it.
 //!
 //! - **Accelerator** ([`boost`]): [`PlayerCommand::Boost`] holds the
 //!   gadget's button until the gadget has worked (its own charge time),
@@ -142,12 +146,15 @@ pub enum PlayerCommand {
     /// [`Linkable`]) on the magnet's rope: drive the gadget's button until
     /// it is linked. Pending while the thing is out of reach. Ignored
     /// without a magnet, while something else is on the rope, or for a thing
-    /// the magnet cannot take.
+    /// the magnet cannot take, and for a dead car. An order of the player's
+    /// ([`magnet`]): it replaces the one in hand (a drive, a drop).
     Grab(Entity),
     /// Let the cargo on the rope go over this point (world). Pending while
-    /// the point is out of reach. Ignored with nothing on the rope.
+    /// the point is out of reach. Ignored with nothing on the rope. An order
+    /// of the player's that replaces the one in hand.
     DropAt(Vec2),
-    /// Give up the grab or drop in hand (what is on the rope stays).
+    /// Give up the grab or drop in hand (what is on the rope stays): the
+    /// player's orders are withdrawn.
     CancelCargo,
     /// Use the accelerator: hold its button until it works, then let go.
     /// Ignored without an accelerator, or while its energy is not whole
@@ -188,11 +195,6 @@ pub struct Assist {
     pub auto_aim: bool,
     /// Fire at the target (`Settings::auto_fire`).
     pub auto_fire: bool,
-    /// The grab or drop with the magnet in hand ([`magnet`]).
-    pub cargo: Option<magnet::Handling>,
-    /// The gadget is to be cancelled by the next [`magnet::assist_cargo`]
-    /// (a job was replaced or given up while the button was in its hand).
-    cancel_gadget: bool,
     /// The accelerator's button is in the assist's hand ([`boost`]).
     pub boost: Option<boost::Boosting>,
     /// A `GoTo` that was refused (no way there): the point and the seconds
@@ -209,7 +211,7 @@ pub struct Assist {
 
 impl Default for Assist {
     fn default() -> Self {
-        Assist { lock: None, soft: None, auto_aim: true, auto_fire: true, cargo: None, cancel_gadget: false, boost: None, refused: None, too_close: false, dry: false, pulse: 0.0 }
+        Assist { lock: None, soft: None, auto_aim: true, auto_fire: true, boost: None, refused: None, too_close: false, dry: false, pulse: 0.0 }
     }
 }
 
@@ -241,7 +243,6 @@ impl Plugin for AssistPlugin {
                 apply_commands,
                 goto::note_refusal,
                 assist_drive,
-                magnet::assist_cargo,
                 boost::assist_boost,
             )
                 .chain()
@@ -362,9 +363,9 @@ fn assist_from(settings: Option<&Settings>) -> Assist {
 ///   drop, below);
 /// - the player's own car, when it is the nearest thing within
 ///   [`tap::own_car_reach`] of the tap: `Boost` with an accelerator; with a
-///   magnet and a grab or drop pending, `CancelCargo` (what is on the rope
-///   stays; there is no way to drop it at the car); otherwise nothing
-///   (the lock stays);
+///   magnet and a grab or drop pending (the player's cargo order in the
+///   queue), `CancelCargo` (what is on the rope stays; there is no way to
+///   drop it at the car); otherwise nothing (the lock stays);
 /// - otherwise empty ground: with something on the rope `DropAt` the tap;
 ///   with none the lock is cleared (`ClearTarget`), and a grab still
 ///   pending is given up (`CancelCargo`). A tap on a box or the cargo itself
@@ -391,8 +392,8 @@ pub fn resolve_taps(
     mut last_tap: Local<Option<tap::LastTap>>,
     mut last_ask: Local<Option<(Entity, f32)>>,
     players: Query<
-        (Entity, &Team, &Assist, Option<&Magnet>, Has<Accelerator>, Option<&Position>, Option<&CarRadius>, Option<&Weapon>, Option<&OrderQueue>),
-        With<LocalPlayer>,
+        (Entity, &Team, Option<&Magnet>, Has<Accelerator>, Option<&Position>, Option<&CarRadius>, Option<&Weapon>, Option<&OrderQueue>),
+        (With<LocalPlayer>, With<Assist>),
     >,
     cars: Cars,
     linkable: Query<(Entity, &Position, Option<&Team>, Option<&Health>), With<Linkable>>,
@@ -405,7 +406,7 @@ pub fn resolve_taps(
         let double = go_enabled && tap::is_double_tap(*last_tap, tap.ground, now);
         // Whether this tap was plain ground, to be the first of a double.
         let mut plain = false;
-        for (car, team, assist, magnet, accelerator, own, radius, gun, orders) in &players {
+        for (car, team, magnet, accelerator, own, radius, gun, orders) in &players {
             let towing = magnet.is_some_and(|m| m.towing().is_some());
             let enemies = cars
                 .iter()
@@ -484,7 +485,7 @@ pub fn resolve_taps(
             {
                 if accelerator {
                     write(PlayerCommand::Boost);
-                } else if magnet.is_some() && assist.cargo.is_some() {
+                } else if magnet.is_some() && orders.is_some_and(|q| magnet::cargo_order(q).is_some()) {
                     write(PlayerCommand::CancelCargo);
                 } else if orders.is_some_and(|q| goto::going_to(q).is_some()) {
                     write(PlayerCommand::CancelGoTo);
@@ -509,7 +510,7 @@ pub fn resolve_taps(
                 }
                 tap::Pick::None => {
                     write(PlayerCommand::ClearTarget);
-                    if assist.cargo.is_some() {
+                    if orders.is_some_and(|q| magnet::cargo_order(q).is_some()) {
                         write(PlayerCommand::CancelCargo);
                     }
                     if double {
@@ -538,14 +539,6 @@ pub fn apply_commands(
         let Ok((mut assist, team, magnet, accelerator, own_health)) = assists.get_mut(*car) else {
             continue;
         };
-        // A new job takes the place of the old; a button in the assist's
-        // hand is cancelled first.
-        let set_job = |assist: &mut Assist, job: Option<magnet::Job>| {
-            if assist.cargo.is_some_and(|h| h.engaged()) {
-                assist.cancel_gadget = true;
-            }
-            assist.cargo = job.map(magnet::Handling::new);
-        };
         match *command {
             PlayerCommand::LockTarget(enemy) => {
                 if cars.get(enemy).is_ok_and(|(other, health)| is_enemy(team, other, health))
@@ -561,18 +554,21 @@ pub fn apply_commands(
                     && m.towing().is_none()
                     && thing != *car
                     && linkable.contains(thing)
+                    && own_health.hp > 0
                 {
                     debug!("assist: grab {thing:?}");
-                    set_job(&mut assist, Some(magnet::Job::Grab(thing)));
+                    magnet::give_grab(&mut orders, *car, thing);
                 }
             }
             PlayerCommand::DropAt(at) => {
-                if magnet.is_some_and(|m| m.towing().is_some()) {
+                if let Some(cargo) = magnet.and_then(|m| m.towing())
+                    && own_health.hp > 0
+                {
                     debug!("assist: drop at {at:?}");
-                    set_job(&mut assist, Some(magnet::Job::Drop(at)));
+                    magnet::give_drop(&mut orders, *car, cargo, at);
                 }
             }
-            PlayerCommand::CancelCargo => set_job(&mut assist, None),
+            PlayerCommand::CancelCargo => magnet::cancel_orders(&mut orders, *car),
             PlayerCommand::GoTo(at) => {
                 if own_health.hp > 0 {
                     debug!("assist: go to {at:?}");

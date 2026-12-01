@@ -11,6 +11,10 @@ use bevy::time::TimeUpdateStrategy;
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
 use tilerider::assist::context::{Choice, NEAR, choose, holds_fire, safe_distance};
+use tilerider::actions::{ActionsPlugin, CurrentActions, Variables};
+use tilerider::ai::order_queue::OrdersPlugin;
+use tilerider::ai::OrderQueue;
+use tilerider::assist::magnet::cargo_order;
 use tilerider::assist::{Assist, AssistPlugin, Commanded, PlayerCommand, Tapped};
 use tilerider::car::CarRadius;
 use tilerider::car::control::{AutoAimVisible, Team};
@@ -89,8 +93,13 @@ fn app() -> App {
     let mut settings = Settings::default();
     settings.control_scheme = ControlScheme::Smart;
     let mut app = App::new();
-    app.add_plugins(MinimalPlugins)
+    // The orders the assist gives are applied to the car's queue (nothing
+    // carries them out here).
+    app.add_plugins((MinimalPlugins, ActionsPlugin, OrdersPlugin))
+        .insert_resource(Time::<Fixed>::from_hz(60.0))
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(DT)))
+        .init_resource::<Variables>()
+        .insert_resource(CurrentActions(Default::default()))
         .insert_resource(settings)
         .add_plugins(AssistPlugin);
     app.update();
@@ -230,11 +239,11 @@ fn an_unclear_red_box_is_grabbed_by_a_tap_and_shot_by_a_double_tap() {
     let car = player(&mut app, Some(weapon(Kind::Minigun, MINIGUN)), true);
     let thing = red_box(&mut app, Vec2::new(14.0, 0.0), true);
     assert_eq!(tap(&mut app, Vec2::new(14.0, 0.0), 1.0), [PlayerCommand::Grab(thing)]);
-    assert!(assist(&app, car).cargo.is_some(), "a grab is pending");
+    assert!(cargo_order(app.world().get::<OrderQueue>(car).unwrap()).is_some(), "a grab is pending");
     let second = tap(&mut app, Vec2::new(14.2, 0.1), 0.15);
     assert_eq!(second, [PlayerCommand::CancelCargo, PlayerCommand::LockTarget(thing)]);
     let a = assist(&app, car);
-    assert!(a.cargo.is_none(), "the pending grab is given up");
+    assert!(app.world().get::<OrderQueue>(car).is_none_or(|q| cargo_order(q).is_none()), "the pending grab is given up");
     assert_eq!(a.lock, Some(thing));
 }
 

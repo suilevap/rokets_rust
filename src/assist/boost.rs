@@ -19,7 +19,7 @@
 //!   [`CHARGE`](crate::gadget::accelerator::CHARGE) s).
 //!
 //! [`step`] is a pure function of a [`Scene`] and the job, as
-//! [`super::magnet::step`] is; [`assist_boost`] reads the scene off the car
+//! [`crate::ai::nodes::hand::step`] is; [`assist_boost`] reads the scene off the car
 //! and writes the result into its intent.
 
 use bevy::prelude::*;
@@ -95,7 +95,8 @@ pub fn step(h: &mut Boosting, s: &Scene) -> Step {
 }
 
 /// Layer 2, the accelerator's part: the boost of each [`Assist`] becomes the
-/// car's gadget button. Runs after the magnet's ([`super::magnet::assist_cargo`]).
+/// car's gadget button. Runs after the assist's other systems (the magnet's
+/// button is the player's brain's: [`crate::ai::nodes::hand`]).
 #[allow(clippy::type_complexity)]
 pub fn assist_boost(
     time: Res<Time>,

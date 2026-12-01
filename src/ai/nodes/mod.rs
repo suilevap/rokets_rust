@@ -33,6 +33,7 @@
 //! | [`Power`], [`FireNow`], [`AlertFriends`] | the `Power`, `Fire!` and `Uii` actions of `BTActionFactory.ZombieFlocking` |
 //! | [`ExecuteOrders`] | `BTActions/ExecuteOrders` (a `BTLib.DynamicNode` over `OrdersManager`) |
 //! | [`GrabByChainGadget`], [`DropByChainGadget`] | `BTActions/GrabByChainGadget`, `DropByChainGadget`: work the magnet |
+//! | [`GrabByHand`], [`DropByHand`] | (new) the player's `GrabCargo` and `MoveCargo` orders: the same button rules with a wait for the player to drive in reach, a time-out and a manual hand that wins ([`hand`]) |
 //!
 //! The rest of `BTActions/` (`FindAngleNearestEnemy`,
 //! `GetTargetFromVariables`, …)
@@ -44,6 +45,7 @@ mod condition;
 mod execute_orders;
 mod flocking;
 mod go_to;
+pub mod hand;
 mod optional;
 mod parallel;
 mod path;
@@ -65,3 +67,4 @@ pub use path::{
 };
 pub use go_to::{Driving, Finish, GoToPoint, Going, REPLAN_SECS, STUCK_DIST, STUCK_SECS, Scene, Step, TIMEOUT_SECS, plan_drive, step};
 pub use act::act;
+pub use hand::{DropByHand, GrabByHand};

@@ -2,8 +2,8 @@
 
 Status: agreed design; step 1 (the Orders API), step 2 (priorities and
 preemption), step 3 (the player's blackboard and the manual-stick mask),
-step 4 (the shared fire blocks) and step 5a (the player's GoTo as an order)
-are built. Supersedes the separate "assist"
+step 4 (the shared fire blocks), step 5a (the player's GoTo as an order)
+and step 5b (the player's grab and drop as orders) are built. Supersedes the separate "assist"
 machinery of `docs/plans/SMART_CONTROLS.md` in the long run; the Smart
 scheme keeps working while it is moved over step by step.
 
@@ -121,7 +121,7 @@ Built in step 3 (`src/ai/player.rs`); what was decided:
 - **One rule.** `masked(manual, Channel)` (movement: a hand on the stick;
   gadget: a hand on its button; aim and fire: never) and
   `masks_movement(manual, kind)` (a manual stick masks the orders that
-  `OrderKind::drives`: `Move`, `MoveCargo`, `PressButton`; not `GrabCargo`).
+  `OrderKind::drives`: `Move` and `PressButton`; since step 5b not the cargo orders, which the player's hand works while the player drives).
   The write path (`carry_out_player`, over the pure `write_orders`) uses the
   first, `cancel_on_manual` the second. Under a hand the stick the tree
   clears at the end of an action (and the stick a gadget end clears) is not
@@ -140,7 +140,8 @@ Built in step 3 (`src/ai/player.rs`); what was decided:
   otherwise think, and cast sight lines to every enemy in range, each step).
   Since step 5a the car has a tree (below); step 3 had none.
 - A GoTo, grab or boost that moves to the brain in step 5 should keep its
-  own `manual` test off `PlayerView::manual`.
+  own `manual` test off `PlayerView::manual`: the GoTo's is the stick (5a), the
+  grab and drop's the gadget's button (5b); the boost's is next.
 
 ## The player's GoTo (step 5a)
 
@@ -221,6 +222,75 @@ Built in step 5a (`src/ai/nodes/go_to.rs`, `src/assist/goto.rs`,
   is arrived at is left within the car's radius, as before (the map's order
   would stop a unit short).
 
+## The player's grab and drop (step 5b)
+
+Built in step 5b (`src/ai/nodes/hand.rs`, `src/assist/magnet.rs`,
+`tests/assist_magnet.rs`); what was decided. Where each extra of the old job
+(`Assist::cargo`, `assist_cargo`) lives now is the table in `assist/magnet.rs`.
+
+- **The orders**: `apply_commands` turns `Grab(thing)` into `GiveOrder
+  { GrabCargo { cargo: thing }, RemoveOnTry, Player, Replace }` and `DropAt(at)`
+  into `{ MoveCargo { cargo: what is on the rope, to: at, radius: 0.75, drop_at:
+  Some(at) }, RemoveOnTry, Player, Replace }`; `CancelCargo` is `CancelOrders {
+  Player }` (the player has one current order, so it withdraws whichever is in
+  hand). The kinds are the AI's own (`holds_gadget` is true for both, so a dropped
+  order releases the button by the same rule); a map's cargo orders for an AI car
+  are carried out by the same nodes as ever (`GrabByChainGadget`,
+  `DropByChainGadget`: they drive the car to the cargo and the point;
+  `tests/ai_cargo.rs`: `a_map_cargo_order_is_the_ais_and_the_players_is_the_hands`).
+- **New actions beside them, not parameters of them**: `GrabByHand` and
+  `DropByHand` fill the `GrabCargo` and `MoveCargo` slots of the player's tree
+  (`trees::player_drop_order`, `player_grab_order`), as `GoToPoint` fills `Move`.
+  The old job's pure `step` over a `Scene` moved over, tests and all. The player
+  drives, so they never write the stick (`OrderKind::drives` is now `Move` and
+  `PressButton` only: the stick does not end a grab or a drop, which wait for the
+  player to bring the car into reach). A map's `MoveCargo` given to the player's
+  car is carried out the same way (a drop of what is on the rope; it does not
+  drive or grab first).
+- **Start and resume**: an action starts only if the car has a magnet and the
+  cargo is there now (`Thing` gathered), and a drop only if the rope holds the
+  cargo the order names; otherwise the order fails at once (`Failed`). A suspended
+  cargo order restarts from scratch when it is first again, so it re-reads the
+  magnet and the cargo and fails cleanly if the cargo is gone
+  (`tests/assist_magnet.rs`). A car that loses its magnet while the order runs
+  ends it `Failed`.
+- **Ends**: the job's `Done` is `Done`; the 10 s pending wait is `TimedOut`
+  (`AiBlackboard::time_out`, as `GoTo`'s); `Gone`, a release the magnet never
+  shows and a button held in vain are `Failed`, the last two and a cargo lost
+  while the button is held asking for the gadget's cancel.
+- **Manual**: the job's own test is `PlayerView::manual.gadget` (noted before
+  the assist writes): under a hand on the button the action stands still (its
+  timers too) and only notices a job done or a cargo lost; the brain's gadget
+  writes and its cancel are dropped by the mask's gadget channel
+  (`write_orders`), so a replaced or cancelled order never cancels a grab the
+  player holds by hand (the old job did, if its button was in the job's hand).
+  A dead car or one nobody drives has the player's orders `Cancelled`, all of
+  them now (`cancel_on_manual`), as the job dropped itself.
+- **Which orders release the button**: the rule of step 2, unchanged: a dropped
+  cargo order (replaced, cancelled, preempted) lets go only if the car holds the
+  button now (`intent.gadget`). So a `GoTo` that replaces a grab being held
+  cancels the gadget; one that replaces a pending grab, or a drop waiting for
+  the car to come near (the cargo is on the rope, the button up), does not touch
+  the rope. A finished grab or drop leaves the rope as it is.
+- **The view** reads the queue (`magnet::cargo_order`: the player's grab or
+  drop) as the blue ring reads `goto::going_to`, and `PlayerView::hand`
+  (the brain wrote the button this step) for the full or faint green; the tap
+  layer asks the queue where it asked `Assist::cargo`. `Assist::cargo`,
+  `cancel_gadget` and `assist_cargo` are gone.
+- **The camera**: the old job wrote the aim into `intent.look`, which the camera
+  leans along. `write_orders` does for a held button, and `hold_brain_stick` puts
+  the button, its aim and the look back in frames with no fixed step, as it does
+  the stick (the devices let them go every frame).
+- **Differences a player could feel**: a `GoTo` and a grab or drop now replace
+  each other (one current order; the old job ran beside a drive, though no tap
+  made both); the button goes down in the fixed step after the command (the
+  same frame when it has one), and the timings run in fixed steps; an order
+  replaced in the single step its button is up for the magnet to see links the
+  cargo anyway, where the job cancelled; a hand on the gadget's button stops the
+  brain's cancel on a replaced order; the cargo and aim are written from the
+  fixed step, not each frame. Nothing else: the waits, windows, rules and rings
+  are the job's.
+
 ## Shared fire blocks
 
 Built in step 4 (`src/ai/fire_blocks.rs`, `tests/fire_blocks.rs`); a pure
@@ -287,7 +357,7 @@ queue and the API, and can adopt the rest later.
 4. Shared blocks for acquiring a target, aiming and firing (`FirePolicy`),
    taken out of `assist_drive` and the AI's fire nodes. **Built.**
 5. The player's GoTo as an order through the brain (**5a built**); then
-   grab and drop; then boost. Each keeps its documented extras (refusal
+   grab and drop (**5b built**); then boost. Each keeps its documented extras (refusal
    ring, pending wait, release window); the assist tests stay green.
 6. Firing as a reflex block replaces the rest of `assist_drive`.
 7. The autonomous player: a planner issuing orders, and an autoplay run of

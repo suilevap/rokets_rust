@@ -5,9 +5,10 @@
 //! world. A locked target gets a bright one; the soft target, picked for
 //! the player while nothing is locked, a faint one, so it can be seen where
 //! the gun is going to point. One marker entity does for the player's car; it
-//! lives with the map. The magnet's job has its own green ring, on the thing
-//! to grab or at the point to drop it (fainter while it waits for the car to
-//! come in reach); the same ring closes on the player's own car while a
+//! lives with the map. The magnet's order (the player's `GrabCargo` or
+//! `MoveCargo` in the car's queue, [`super::magnet::cargo_order`]) has its own
+//! green ring, on the thing to grab or at the point to drop it (fainter while
+//! the hand is not on the button: it waits for the car to come in reach); the same ring closes on the player's own car while a
 //! boost holds the accelerator's button. A drive to a point (`goto`) has a
 //! blue ring at its destination (while the player has a `Move` order); a point that was refused (no way there) gets
 //! a red one for a moment.
@@ -16,8 +17,8 @@ use bevy::prelude::*;
 use avian2d::prelude::{Collider, Position};
 
 use super::Assist;
-use super::magnet::{Job, Phase};
-use crate::ai::OrderQueue;
+use super::magnet::{CargoOrder, cargo_order};
+use crate::ai::{AiBlackboard, OrderQueue};
 use crate::car::CarRadius;
 use crate::controls::LocalPlayer;
 use crate::game::{GameState, LoadedMap, MapEntity};
@@ -57,7 +58,7 @@ const DEFAULT_CARGO: f32 = 0.5;
 #[derive(Component)]
 struct LockMarker;
 
-/// The ring of the magnet's job: on what is to be grabbed, or at the point
+/// The ring of the magnet's order: on what is to be grabbed, or at the point
 /// the cargo is to be dropped.
 #[derive(Component)]
 struct CargoMarker;
@@ -130,10 +131,14 @@ fn show_marker(
 }
 
 /// Where the magnet's job is shown: the middle and diameter of the ring, and
-/// its opacity.
+/// its opacity. The job is the player's cargo order in the car's queue
+/// ([`cargo_order`]); the ring is faint while the hand is not on the button
+/// (`PlayerView::hand`: waiting for the car to come in reach).
 fn cargo_ring(
     car: Entity,
     assist: &Assist,
+    orders: Option<&OrderQueue>,
+    brain: Option<&AiBlackboard>,
     things: &Query<(&Position, Option<&Collider>, Option<&CarRadius>)>,
 ) -> Option<(Vec2, f32, f32)> {
     // A boost in hand: the ring on the player's own car.
@@ -141,11 +146,11 @@ fn cargo_ring(
         let (at, _, radius) = things.get(car).ok()?;
         return Some((at.0, radius.map_or(DEFAULT_CARGO, |r| r.0) * 2.0 * CARGO_SIZE, CARGO_ALPHA));
     }
-    let handling = assist.cargo?;
-    let alpha = if handling.phase == Phase::Waiting { CARGO_WAITING_ALPHA } else { CARGO_ALPHA };
-    match handling.job {
-        Job::Drop(at) => Some((at, DROP_DIAMETER, alpha)),
-        Job::Grab(thing) => {
+    let order = cargo_order(orders?)?;
+    let alpha = if brain.is_some_and(|b| b.player.hand) { CARGO_ALPHA } else { CARGO_WAITING_ALPHA };
+    match order {
+        CargoOrder::Drop(at) => Some((at, DROP_DIAMETER, alpha)),
+        CargoOrder::Grab(thing) => {
             let (at, collider, car) = things.get(thing).ok()?;
             let radius = car.map(|c| c.0).or_else(|| collider.map(|c| c.shape_scaled().compute_local_aabb().half_extents().max_element())).unwrap_or(DEFAULT_CARGO);
             Some((at.0, radius * 2.0 * CARGO_SIZE, alpha))
@@ -160,11 +165,11 @@ fn show_cargo_marker(
     map: Res<LoadedMap>,
     quad: Res<UnitQuad>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    players: Query<(Entity, &Assist), With<LocalPlayer>>,
+    players: Query<(Entity, &Assist, Option<&OrderQueue>, Option<&AiBlackboard>), With<LocalPlayer>>,
     things: Query<(&Position, Option<&Collider>, Option<&CarRadius>)>,
     mut markers: Query<(&mut Transform, &mut Visibility, &mut SpriteTint), With<CargoMarker>>,
 ) {
-    let ring = players.iter().find_map(|(car, a)| cargo_ring(car, a, &things));
+    let ring = players.iter().find_map(|(car, a, orders, brain)| cargo_ring(car, a, orders, brain, &things));
     let Some((mut transform, mut visibility, mut tint)) = markers.iter_mut().next() else {
         if ring.is_some()
             && let Some(info) = map.sprites.get(RING)

@@ -20,10 +20,12 @@ commands a finger does (`src/assist/mod.rs` has the design):
    (`--controls smart`, `?controls=smart`).
 3. **Tap to grab and drop** (done): a tap on a box is `Grab(Entity)`, a
    tap on the ground while something is towed is `DropAt(Vec2)`
-   (`CancelCargo` gives a job up). `assist/magnet.rs` carries them out over
-   several frames through the magnet's intent (`gadget`, `gadget_at` /
-   `gadget_dir`, `gadget_cancel`), with the button rules shared with the AI
-   (`gadget/handling.rs`). Magnet maps are playable in Smart.
+   (`CancelCargo` gives a job up). They are orders of the player's since
+   step 5b (see "Choices made in step 5b"): `assist/magnet.rs` gives them and
+   the player's brain carries them out over several steps through the
+   magnet's intent (`gadget`, `gadget_dir`, `gadget_cancel`), with the button
+   rules shared with the AI (`gadget/handling.rs`). Magnet maps are playable
+   in Smart.
 4. **Tap your own car = accelerator** (`Boost`, done): the pad's gadget by
    tap; see "Choices made in step 4".
 5. **Double-tap the ground = go there** (`GoTo(Vec2)`, `Settings::tap_to_go`,
@@ -74,8 +76,9 @@ commands a finger does (`src/assist/mod.rs` has the design):
   looking for a new one). With nothing on the rope, empty ground clears the
   lock and gives up a pending grab. A car without a magnet sees boxes as
   ground.
-- **The job** is the AI's, as one state machine run each frame instead of a
-  behaviour tree: hold the button aimed at the cargo (a unit way) or at the
+- **The job** is the AI's, as one state machine (a pure `step`, now
+  `ai/nodes/hand.rs`, run by the player's brain every fixed step) instead of
+  a behaviour tree: hold the button aimed at the cargo (a unit way) or at the
   point, at least 1 s and at most 5 s; let go (which links or drops), wait
   up to 0.5 s for the magnet to show the result. Shared with the AI: the
   constants and the two let-go conditions (`gadget/handling.rs`). Differences
@@ -86,13 +89,15 @@ commands a finger does (`src/assist/mod.rs` has the design):
   target, or at the drop point) for 10 s while the player drives in range
   (7 units, no wall: the AI's `NEAR`); then it is dropped. The car never
   drives by itself (that is `GoTo`, step 5). A new tap replaces the job, an
-  empty-ground tap with nothing towed cancels it.
+  empty-ground tap with nothing towed cancels it. (Since step 5b the job is
+  the player's order: a new tap, a `GoTo` or a grab replaces it, `Superseded`.)
 - **The stick keeps driving**; the magnet's own rule that a dragged cargo
   stands the car is left as it is. A device holding the gadget button (right
   mouse, Shift, touch zone in Classic) wins: the assist writes nothing until
   it lets go, and the job ends `Done` if the player grabbed the cargo
   himself. A job on a car nobody drives (`NoInput`), a dead one or one
-  without a magnet is dropped.
+  without a magnet is dropped (step 5b: `Cancelled` for the first two, `Failed`
+  for a car that loses its magnet while the order runs).
 - **Testing aid**: `--grab-nearest` (`?grab-nearest`) grabs the nearest box a
   second into the play, as `--lock-nearest` does for the lock.
 
@@ -169,8 +174,11 @@ commands a finger does (`src/assist/mod.rs` has the design):
   player's orders `Cancelled`). A single tap elsewhere does not cancel the
   drive (it clears the lock, as ever); a new `GoTo` replaces it
   (`Superseded`). A dead car or one nobody drives drops it (`Cancelled`).
-- **Independent of the rest**: auto-aim and fire, the magnet's and the
-  accelerator's jobs run as before; the drive only writes `move_dir`.
+- **Independent of the rest**: auto-aim and fire and the accelerator's job
+  run as before; the drive only writes `move_dir`. (Since step 5b the
+  magnet's job is an order of the player's too, which a `GoTo` replaces and
+  vice versa: one current order. The taps never had both: the tap that
+  starts a drive gives a pending grab up.)
 - **Visual**: a blue ring at the destination while the player has a `Move`
   order (`assist/view.rs`). The path's
   dots are not drawn (follow-up if wanted).
@@ -186,6 +194,39 @@ commands a finger does (`src/assist/mod.rs` has the design):
   following is the stick's job again.
 - **Testing aid**: `--goto X,Y` (`?goto=X,Y`) sends `GoTo` to that map cell a
   second into the play.
+
+
+## Choices made in step 5b
+
+The grab and the drop are orders of the player's, carried out by the player's
+brain (`docs/plans/AI_COMPOSITION.md`, "The player's grab and drop (step
+5b)"); `assist/magnet.rs` lists where each extra of the old job lives now.
+
+- **The orders**: `Grab(thing)` is `OrderKind::GrabCargo`, `DropAt(point)` is
+  `OrderKind::MoveCargo` of what is on the rope (radius 0.75, the AI's `R`,
+  `drop_at` the point); both `OrderSource::Player`, `OrderMode::Replace`,
+  `RemoveOnTry`. `CancelCargo` is `CancelOrders` of the player's source. The
+  tap layer, the context rules and the commands are as they were; the tap layer
+  asks the queue (`magnet::cargo_order`) where it asked the job.
+- **Actions**: `GrabByHand` and `DropByHand` (`ai/nodes/hand.rs`), beside the
+  AI's `GrabByChainGadget` and `DropByChainGadget`, which are untouched (the AI's
+  cargo orders from the map behave as ever: they drive to the cargo).
+- **Ends**: the job's `Done` is the order `Done`; the 10 s wait out of reach is
+  `TimedOut`; a lost cargo or rope, a release the magnet never shows and a
+  button held in vain are `Failed`. A tap, a `GoTo` or `CancelCargo` ends it
+  `Superseded` or `Cancelled`.
+- **A hand on the stick does not end a grab or a drop** (it ends a `GoTo`): the
+  player drives the car into reach while the order waits. The cargo orders are
+  masked by nothing but a hand on the gadget's button. A dead car or one nobody
+  drives has them `Cancelled`.
+- **The button on a replaced order** is let go if the car holds it (as the old
+  job's "engaged" did, but not in the one step the button is up for the magnet to
+  see it: the release then goes through and the cargo is linked); under a hand on
+  the button the brain's cancel is dropped too (the old job cancelled even then).
+- **Player-visible differences**: a `GoTo` and a grab (or drop) now replace each
+  other, where the old job ran beside a drive; the order is applied in the next
+  fixed step, so the button goes down up to a step later; the timings run in
+  fixed steps, not frames.
 
 ## Choices made for damageable things (step 2 follow-up)
 

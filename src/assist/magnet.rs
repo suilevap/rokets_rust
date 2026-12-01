@@ -1,345 +1,97 @@
-//! The assist's hand on the magnet: `Grab` and `DropAt`.
+//! The Smart scheme's hand on the magnet, as the assist sees it: the orders it
+//! gives (`Grab`, `DropAt`, `CancelCargo`) and the ring it shows. The work on
+//! the gadget's button is not here.
 //!
-//! New in the port (C# had no such scheme), built on the enemies' rules:
-//! the button's timings and the conditions to let go are
-//! [`crate::gadget::handling`], the same functions `GrabByChainGadget` and
-//! `DropByChainGadget` use. A job ([`Handling`], kept in
-//! [`Assist::cargo`](super::Assist)) goes through three phases:
+//! New in the port (C# had no such scheme), built on the enemies' rules. The
+//! grab and drop were once a job of the assist (`Assist::cargo`, stepped every
+//! frame by `assist_cargo`, writing the gadget's button into the intent); since
+//! `docs/plans/AI_COMPOSITION.md`, step 5b, they are orders of the player's,
+//! that the player's brain carries out
+//! ([`player_ai`](crate::ai::trees::player_ai)):
 //!
-//! - **Waiting**: the target is out of reach (further than
-//!   [`NEAR`](crate::gadget::handling::NEAR) or behind a wall). The request
-//!   stays pending for [`PENDING_SECS`] while the player drives (the stick is
-//!   never touched), and its marker stays on, so the player sees what the
-//!   car will take.
-//! - **Holding**: the magnet's button is held, aimed at the cargo (a unit
-//!   way, as the AI aims) or at the drop point. A grab lets go when the
-//!   magnet has the *cargo itself* in its sights and the first second
-//!   is over (the AI lets go at any candidate); a drop when the towed cargo
-//!   lies within its radius plus [`DROP_SLACK`] of the point, or after
-//!   [`HOLD_MAX`](crate::gadget::handling::HOLD_MAX) s.
-//! - **Releasing**: the button is up, for the magnet to see it in a fixed
-//!   step; the job ends when the magnet shows the cargo linked (grab) or
-//!   nothing on the rope (drop), or fails after [`RELEASE_SECS`].
+//! - `Grab(thing)` is [`OrderKind::GrabCargo`] (the thing), carried out by
+//!   [`GrabByHand`](crate::ai::nodes::GrabByHand);
+//! - `DropAt(point)` is [`OrderKind::MoveCargo`] of what is on the rope, to the
+//!   point, `radius` [`DROP_SLACK`] (the AI's `R`) and `drop_at` the point,
+//!   carried out by [`DropByHand`](crate::ai::nodes::DropByHand);
+//! - both are given with [`OrderSource::Player`], [`OrderMode::Replace`] (the
+//!   player's one current order: a new tap, `GoTo` or grab replaces it,
+//!   `Superseded`) and `RemoveOnTry` (a try that fails, times out or is
+//!   over is the end of it, never tried again);
+//! - `CancelCargo` withdraws the player's orders ([`cancel_orders`]: each
+//!   `Cancelled`), which lets go of the magnet's button if the order held it.
 //!
-//! A job ends [`Finish::Done`], [`Finish::Gone`] (the cargo or the rope is
-//! gone), [`Finish::TimedOut`] or [`Finish::Failed`]; the last two, and a
-//! cargo lost while the button is held, cancel the gadget. While a device
-//! holds the gadget button itself the assist leaves it alone (the manual
-//! hand wins) and only notices when the job is done. A device writes the
-//! button afresh every frame (`controls::read_gadget`), so what the intent
-//! holds when the assist runs is the device's.
+//! The button's rules (the pending wait, the release window, the cargo
+//! itself as the candidate, the manual hand) are
+//! [`ai::nodes::hand`](crate::ai::nodes::hand). Where each of the job's
+//! documented extras lives now:
 //!
-//! [`step`] is a function of a [`Scene`] and the job; [`assist_cargo`]
-//! reads the scene off the world and writes the result into the intent.
+//! | Extra | Where |
+//! |---|---|
+//! | a request out of reach (further than [`NEAR`](crate::gadget::handling::NEAR) or behind a wall) waits for the player to drive in, the stick never touched | `hand::step`'s `Waiting`; the order stays queued, the cargo ring fainter |
+//! | the wait ends after [`PENDING_SECS`](crate::ai::nodes::hand::PENDING_SECS) | `hand::step`; the order ends `TimedOut` (`OrderOutcome::TimedOut`, as `GoTo`'s), nothing to cancel |
+//! | the button held, aimed at the cargo (a unit way) or the point (a part of the reach when nearer) | [`GrabByHand`](crate::ai::nodes::GrabByHand), [`DropByHand`](crate::ai::nodes::DropByHand): `Orders::gadget` and `gadget_dir`, written by `carry_out_player` |
+//! | a grab lets go at the cargo itself in the sights (not any candidate) after [`HOLD_MIN`](crate::gadget::handling::HOLD_MIN); fails after [`HOLD_MAX`](crate::gadget::handling::HOLD_MAX) with the gadget cancelled | `hand::step` |
+//! | a drop lets go with the cargo within its radius plus [`DROP_SLACK`] of the point, or after `HOLD_MAX` | `hand::step`; the order's `radius` |
+//! | the release window: the button up for the magnet to see in a fixed step, [`RELEASE_SECS`](crate::ai::nodes::hand::RELEASE_SECS); done when the cargo is linked (grab) or the rope is empty (drop), else failed with the gadget cancelled | `hand::step`; `Done` or `Failed` |
+//! | the cargo or the rope lost: `Gone`, the gadget cancelled while the button is held | `hand::step`; the order ends `Failed`; a cargo that is not there when the order starts fails it at once |
+//! | out of reach again while holding: wait again, the gadget cancelled | `hand::step` |
+//! | a hand on the gadget's button wins: the job stands still, only a done or lost cargo is noticed | `hand::step` (`PlayerView::manual.gadget`) and the gadget channel of the mask ([`masked`](crate::ai::player::masked)): the brain's writes and its cancel are dropped under a hand |
+//! | a new job replaces the old; a button in the hand is cancelled first | `OrderMode::Replace` (`Superseded`) and the drop of the displaced cargo order: `release_gadget`, a cancel if the car holds the button now |
+//! | `CancelCargo`, the cancel of a pending or held job | [`cancel_orders`] (`CancelOrders`, the player's source only, `Cancelled`); the same release |
+//! | a dead car, one nobody drives, a car with no magnet drops it | `ai::player::cancel_on_manual` (`Cancelled`, for every order of the player's); a car that loses its magnet while the order runs ends it `Failed` |
+//! | the green ring on the thing or at the point, fainter while waiting | [`cargo_order`]: the player's cargo order in the car's queue, and [`PlayerView::hand`](crate::ai::PlayerView) for the button; drawn by `view` |
+//! | the camera leans the way the held magnet aims | `ai::player::write_orders` (`look`) and `hold_brain_stick` |
 //!
-//! Not ported (not in C# at all): driving to the cargo by itself; the stick
-//! keeps driving, the magnet's own rule that a dragged cargo stands the
-//! car (`gadget::use_magnets`) holds.
+//! What changed for the player, and why, is in the plan's step 5b section.
+//! Not ported (not in C# at all): driving to the cargo by itself; the stick keeps
+//! driving, the magnet's own rule that a dragged cargo stands the car
+//! (`gadget::use_magnets`) holds.
 
-use avian2d::prelude::{Collider, Position};
 use bevy::prelude::*;
 
-use super::Assist;
-use crate::controls::{LocalPlayer, NoInput, PlayerIntent, reach};
-use crate::explosion::Health;
-use crate::gadget::handling::{HOLD_MAX, NEAR, closer_than, drop_holds, grab_holds};
-use crate::gadget::{Magnet, REACH};
+use crate::ai::{OrderGiver, OrderId, OrderKind, OrderMode, OrderQueue, OrderSource};
+use crate::content::actions::defs::OrderType;
 
-/// A request that cannot be carried out yet waits this long, s.
-pub const PENDING_SECS: f32 = 10.0;
-/// After the button is let go the magnet must show the result within this, s.
-pub const RELEASE_SECS: f32 = 0.5;
-/// A dropped cargo counts as on its point when its middle is within its own
-/// radius plus this of it (the AI's order radius `R`).
-pub const DROP_SLACK: f32 = 0.75;
-/// The size taken for a cargo without a collider, half the side.
-const DEFAULT_RADIUS: f32 = 0.5;
+pub use crate::ai::nodes::hand::DROP_SLACK;
 
-/// What the assist was asked to do with the magnet.
+/// What the player's cargo order is: the grab of a thing or the drop at a
+/// point ([`cargo_order`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Job {
+pub enum CargoOrder {
     /// Take this thing on the rope.
     Grab(Entity),
     /// Let the towed cargo go over this point (world).
     Drop(Vec2),
 }
 
-/// Where a job is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    Waiting,
-    Holding,
-    Releasing,
+/// The player's grab of `cargo`: a `GrabCargo` order that takes the place of
+/// the player's last order.
+pub fn give_grab(orders: &mut OrderGiver, car: Entity, cargo: Entity) -> OrderId {
+    orders.give_as(car, OrderKind::GrabCargo { cargo }, OrderType::RemoveOnTry, OrderSource::Player, OrderMode::Replace)
 }
 
-/// A job and how far it has got.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Handling {
-    pub job: Job,
-    pub phase: Phase,
-    /// Seconds in the phase.
-    since: f32,
-    /// Seconds spent waiting, all in all.
-    waited: f32,
+/// The player's drop of `cargo`, which is on the rope, at `at`: a `MoveCargo`
+/// order, within [`DROP_SLACK`] of the point, that takes the place of the
+/// player's last order.
+pub fn give_drop(orders: &mut OrderGiver, car: Entity, cargo: Entity, at: Vec2) -> OrderId {
+    let order = OrderKind::MoveCargo { cargo, to: at, radius: DROP_SLACK, drop_at: Some(at) };
+    orders.give_as(car, order, OrderType::RemoveOnTry, OrderSource::Player, OrderMode::Replace)
 }
 
-impl Handling {
-    pub fn new(job: Job) -> Handling {
-        Handling { job, phase: Phase::Waiting, since: 0.0, waited: 0.0 }
-    }
-
-    /// Whether the magnet's button is in the assist's hand (held or just let
-    /// go), so that replacing the job must cancel it.
-    pub fn engaged(&self) -> bool {
-        self.phase != Phase::Waiting
-    }
+/// `CancelCargo`: the player's orders withdrawn (`Cancelled`). The player has
+/// one current order, so this is the grab or drop in hand, or whatever else
+/// the player had given.
+pub fn cancel_orders(orders: &mut OrderGiver, car: Entity) {
+    orders.cancel(car, OrderSource::Player);
 }
 
-/// A thing as the job sees it: where it is and how big.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Spot {
-    pub pos: Vec2,
-    pub radius: f32,
-}
-
-/// What a job reads of the world each frame.
-#[derive(Clone, Copy, Debug)]
-pub struct Scene {
-    /// The car.
-    pub from: Vec2,
-    /// What is on the rope (`Magnet::towing`).
-    pub towing: Option<Entity>,
-    /// What the magnet would grab if let go now (`Magnet::candidate`).
-    pub candidate: Option<Entity>,
-    /// For a grab the thing to grab; for a drop what is towed. `None`: not
-    /// there (gone, or nothing towed).
-    pub cargo: Option<Spot>,
-    /// No wall between the car and the target (the cargo or the point).
-    pub in_sight: bool,
-    /// A device holds the gadget button itself.
-    pub manual: bool,
-    pub dt: f32,
-}
-
-/// Where the gadget aims.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Aim {
-    /// A way, length 0..1 of the reach (`PlayerIntent::gadget_dir`).
-    Dir(Vec2),
-    /// A world point (`PlayerIntent::gadget_at`).
-    At(Vec2),
-}
-
-/// How a job ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Finish {
-    Done,
-    /// The cargo, or the rope, was lost.
-    Gone,
-    /// Out of reach for [`PENDING_SECS`].
-    TimedOut,
-    /// Held or let go in vain.
-    Failed,
-}
-
-/// What a job does this frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Step {
-    /// `Some(true)` the button is held, `Some(false)` it is up and the assist
-    /// has it; `None` the assist does not touch it.
-    pub hold: Option<bool>,
-    pub aim: Option<Aim>,
-    /// The gadget is cancelled (what it holds goes, nothing is linked).
-    pub cancel: bool,
-    pub finished: Option<Finish>,
-}
-
-impl Step {
-    fn end(finish: Finish, cancel: bool) -> Step {
-        Step { hold: cancel.then_some(false), aim: None, cancel, finished: Some(finish) }
-    }
-}
-
-/// One frame of a job.
-pub fn step(h: &mut Handling, s: &Scene) -> Step {
-    match h.job {
-        Job::Grab(cargo) => step_grab(h, s, cargo),
-        Job::Drop(at) => step_drop(h, s, at),
-    }
-}
-
-fn step_grab(h: &mut Handling, s: &Scene, cargo: Entity) -> Step {
-    if s.towing == Some(cargo) {
-        return Step { finished: Some(Finish::Done), ..Step::default() };
-    }
-    let Some(spot) = s.cargo else {
-        return Step::end(Finish::Gone, h.engaged());
-    };
-    if s.manual {
-        return Step::default();
-    }
-    let aim = Some(Aim::Dir((spot.pos - s.from).normalize_or_zero()));
-    if h.phase == Phase::Waiting {
-        h.waited += s.dt;
-        if h.waited > PENDING_SECS {
-            return Step::end(Finish::TimedOut, false);
-        }
-        if s.towing.is_none() && closer_than(spot.pos, s.from, NEAR) && s.in_sight {
-            h.phase = Phase::Holding;
-            h.since = 0.0;
-        } else {
-            return Step::default();
-        }
-    }
-    h.since += s.dt;
-    match h.phase {
-        Phase::Holding => {
-            if h.since >= HOLD_MAX {
-                return Step::end(Finish::Failed, true);
-            }
-            if !closer_than(spot.pos, s.from, REACH) {
-                // Out of reach again: let go of nothing, wait for the player.
-                h.phase = Phase::Waiting;
-                return Step { hold: Some(false), cancel: true, ..Step::default() };
-            }
-            if grab_holds(s.candidate == Some(cargo), h.since) {
-                Step { hold: Some(true), aim, ..Step::default() }
-            } else {
-                h.phase = Phase::Releasing;
-                h.since = 0.0;
-                Step { hold: Some(false), aim, ..Step::default() }
-            }
-        }
-        _ => {
-            if h.since > RELEASE_SECS {
-                return Step::end(Finish::Failed, true);
-            }
-            Step { hold: Some(false), aim, ..Step::default() }
-        }
-    }
-}
-
-fn step_drop(h: &mut Handling, s: &Scene, at: Vec2) -> Step {
-    let Some(spot) = s.cargo else {
-        // Nothing on the rope: let go where it was is a success.
-        return if h.phase == Phase::Releasing {
-            Step { finished: Some(Finish::Done), ..Step::default() }
-        } else {
-            Step::end(Finish::Gone, h.engaged())
-        };
-    };
-    if s.manual {
-        return Step::default();
-    }
-    let aim = Some(Aim::At(at));
-    if h.phase == Phase::Waiting {
-        h.waited += s.dt;
-        if h.waited > PENDING_SECS {
-            return Step::end(Finish::TimedOut, false);
-        }
-        if closer_than(at, s.from, NEAR) && s.in_sight {
-            h.phase = Phase::Holding;
-            h.since = 0.0;
-        } else {
-            return Step::default();
-        }
-    }
-    h.since += s.dt;
-    match h.phase {
-        Phase::Holding => {
-            // The car stands while it drags, so the point does not leave
-            // the reach: the button is held until the cargo is over it, or
-            // for as long as the AI holds it at most.
-            if drop_holds(closer_than(at, spot.pos, spot.radius + DROP_SLACK), h.since) {
-                Step { hold: Some(true), aim, ..Step::default() }
-            } else {
-                h.phase = Phase::Releasing;
-                h.since = 0.0;
-                Step { hold: Some(false), aim, ..Step::default() }
-            }
-        }
-        _ => {
-            if h.since > RELEASE_SECS {
-                return Step::end(Finish::Failed, true);
-            }
-            Step { hold: Some(false), aim, ..Step::default() }
-        }
-    }
-}
-
-/// Layer 2, the magnet's part: the job of each [`Assist`] becomes the
-/// car's gadget intent. Runs after the aim and trigger
-/// ([`assist_drive`](super::assist_drive)).
-#[allow(clippy::type_complexity)]
-pub fn assist_cargo(
-    time: Res<Time>,
-    terrain: Option<Res<crate::ai::SharedTerrain>>,
-    mut players: Query<(&mut Assist, &mut PlayerIntent, &Position, Option<&Magnet>, &Health, Has<NoInput>), With<LocalPlayer>>,
-    things: Query<(&Position, Option<&Collider>, Option<&crate::car::CarRadius>), Without<LocalPlayer>>,
-) {
-    let dt = time.delta_secs();
-    let blocked = |a: Vec2, b: Vec2| terrain.as_ref().is_some_and(|t| t.0.line_collides(a, b));
-    let spot_of = |e: Entity| {
-        things.get(e).ok().map(|(at, collider, car)| Spot {
-            pos: at.0,
-            radius: car.map(|c| c.0).or_else(|| collider.map(|c| c.shape_scaled().compute_local_aabb().half_extents().max_element())).unwrap_or(DEFAULT_RADIUS),
-        })
-    };
-    for (mut assist, mut intent, position, magnet, health, off) in &mut players {
-        if assist.cancel_gadget {
-            assist.cancel_gadget = false;
-            intent.gadget = false;
-            intent.gadget_cancel = true;
-        }
-        let Some(mut job) = assist.cargo else {
-            continue;
-        };
-        if health.hp <= 0 || off || magnet.is_none() {
-            assist.cargo = None;
-            continue;
-        }
-        let magnet = magnet.expect("checked above");
-        let from = position.0;
-        let (cargo, target) = match job.job {
-            Job::Grab(e) => (spot_of(e), spot_of(e).map(|s| s.pos)),
-            Job::Drop(at) => (magnet.towing().and_then(spot_of), Some(at)),
-        };
-        let scene = Scene {
-            from,
-            towing: magnet.towing(),
-            candidate: magnet.candidate(),
-            cargo,
-            in_sight: target.is_none_or(|t| !blocked(from, t)),
-            manual: intent.gadget,
-            dt,
-        };
-        let out = step(&mut job, &scene);
-        if let Some(hold) = out.hold {
-            intent.gadget = hold;
-        }
-        match out.aim {
-            Some(Aim::Dir(d)) => {
-                intent.gadget_at = None;
-                intent.gadget_dir = Some(d);
-                intent.look = d;
-            }
-            Some(Aim::At(p)) => {
-                intent.gadget_at = Some(p);
-                intent.gadget_dir = None;
-                intent.look = reach(p - from);
-            }
-            None => {}
-        }
-        if out.cancel {
-            intent.gadget = false;
-            intent.gadget_cancel = true;
-        }
-        match out.finished {
-            Some(finish) => {
-                debug!("assist: {:?} ended {finish:?}", job.job);
-                assist.cargo = None;
-            }
-            None => assist.cargo = Some(job),
-        }
-    }
+/// The grab or drop the player has in hand, if any: what the cargo ring shows
+/// and what a tap on the own car or on bare ground gives up.
+pub fn cargo_order(queue: &OrderQueue) -> Option<CargoOrder> {
+    queue.iter().find_map(|o| match o.kind {
+        OrderKind::GrabCargo { cargo } if o.source == OrderSource::Player => Some(CargoOrder::Grab(cargo)),
+        OrderKind::MoveCargo { to, drop_at, .. } if o.source == OrderSource::Player => Some(CargoOrder::Drop(drop_at.unwrap_or(to))),
+        _ => None,
+    })
 }

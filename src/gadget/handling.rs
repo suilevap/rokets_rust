@@ -1,6 +1,7 @@
 //! How a hand on the magnet's button grabs and drops: the rules both the
 //! enemies' `GrabByChainGadget` / `DropByChainGadget` (`ai::nodes::cargo`)
-//! and the Smart scheme's assist (`assist::magnet`) follow, as plain
+//! and the Smart scheme's player brain (`ai::nodes::hand`, its orders given
+//! by `assist::magnet`) follow, as plain
 //! functions of numbers, so the two cannot drift apart.
 //!
 //! C# origin: `BTActions/GrabByChainGadget.cs` and `DropByChainGadget.cs`,
