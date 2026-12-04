@@ -5,6 +5,7 @@ pub mod ai;
 pub mod animation;
 pub mod assets;
 pub mod assist;
+pub mod autoplay;
 pub mod boost;
 pub mod button;
 pub mod car;
@@ -70,7 +71,7 @@ impl Plugin for TileRiderPlugin {
                 render::animate::AnimatePlugin,
                 (triggers::TriggersPlugin, trigger_subscribers::TriggerSubscribersPlugin, actions::ActionsPlugin, door::DoorPlugin, button::ButtonPlugin, teleport::TeleportPlugin, platform::PlatformPlugin, info::InfoPlugin, markers::MarkersPlugin, gadget::GadgetPlugin, weapon::WeaponPlugin, stun::StunPlugin, ai::AiPlugin),
                 (hud::HudPlugin, hint::HintPlugin, splash::SplashPlugin, control_highlight::ControlHighlightPlugin, player_hud::PlayerHudPlugin, stamp::StampPlugin, menu::MenuPlugin),
-                script::ScriptPlugin,
+                (script::ScriptPlugin, autoplay::AutoplayPlugin),
             ));
     }
 }
