@@ -20,6 +20,11 @@
 //! screenshots; see `assist`); `--grab-nearest` does the same for the
 //! nearest box the magnet can take (`Grab`), `--boost-now` uses the
 //! accelerator (`Boost`), `--goto X,Y` drives to that map cell (`GoTo`).
+//! `--autoplay` lets the AI player play the map (`ai::planner`) and ends the
+//! run with one `AUTOPLAY map=… result=won|lost|timeout|error secs=… deaths=…
+//! objectives=…` line on stdout (`autoplay`); `--autoplay-secs N` is its
+//! game-time limit (default 300), `--autoplay-fast` runs the game four times
+//! faster than the clock.
 //! `--size WxH` sets the window size (default 1280x720; e.g. 720x1280 to
 //! try portrait). `--glow X` sets how strongly the additive (HDR) light is
 //! added (default 3; `[` and `]` turn it while playing). `--flash X` sets
@@ -29,7 +34,7 @@
 //!
 //! In the browser the page's URL parameters are the options, without `--`:
 //! `?map=Middleware&start=84,9.5&drive=1,0:3&glow=4&lang=ru`. Only `map`,
-//! `start`, `car`, `drive`, `glow`, `flash`, `lang`, `nav` and `no-music` apply there; the file-writing options are native only.
+//! `start`, `car`, `drive`, `glow`, `flash`, `lang`, `nav`, `no-music`, `controls`, `lock-nearest`, `grab-nearest`, `boost-now`, `goto` and `autoplay` (`autoplay-secs`, `autoplay-fast`) apply there; the file-writing options are native only.
 
 use bevy::ecs::schedule::SystemCondition;
 use bevy::prelude::*;
@@ -80,6 +85,8 @@ struct Args {
     boost_now: bool,
     /// `--goto`: a map cell, a second into the play.
     goto: Option<Vec2>,
+    /// `--autoplay`: the AI player plays the map and the run reports and exits.
+    autoplay: Option<tilerider::autoplay::Autoplay>,
 }
 
 /// The command line, or the page's URL parameters in the browser.
@@ -104,7 +111,7 @@ mod web {
     }
 
     /// Options the browser build accepts, as URL parameters.
-    const WEB_OPTIONS: &[&str] = &["map", "menu", "tab", "start", "car", "drive", "glow", "flash", "lang", "nav", "no-music", "controls", "lock-nearest", "grab-nearest", "boost-now", "goto"];
+    const WEB_OPTIONS: &[&str] = &["map", "menu", "tab", "start", "car", "drive", "glow", "flash", "lang", "nav", "no-music", "controls", "lock-nearest", "grab-nearest", "boost-now", "goto", "autoplay", "autoplay-secs", "autoplay-fast"];
 
     /// `?map=Middleware&start=84,9.5` → `["--map", "Middleware", "--start", "84,9.5"]`.
     pub fn url_args() -> Vec<String> {
@@ -169,6 +176,9 @@ fn parse_args() -> Args {
     let mut grab_nearest = false;
     let mut boost_now = false;
     let mut goto = None;
+    let mut autoplay = false;
+    let mut autoplay_secs = tilerider::autoplay::DEFAULT_SECS;
+    let mut autoplay_fast = false;
     let mut shot: Option<ScreenshotRequest> = None;
     let mut frames = 90;
     let mut args = raw_args().into_iter();
@@ -246,6 +256,9 @@ fn parse_args() -> Args {
                     Some(Vec2::new(x.trim().parse().ok()?, y.trim().parse().ok()?))
                 })
             }
+            "--autoplay" => autoplay = true,
+            "--autoplay-secs" => autoplay_secs = args.next().and_then(|v| v.parse().ok()).unwrap_or(autoplay_secs),
+            "--autoplay-fast" => autoplay_fast = true,
             "--frames" => frames = args.next().and_then(|v| v.parse().ok()).unwrap_or(frames),
             _ => {}
         }
@@ -261,7 +274,7 @@ fn parse_args() -> Args {
         frames,
         counted: 0,
     });
-    let scripted = shot.is_some() || record.is_some() || drive.is_some() || start.is_some();
+    let scripted = shot.is_some() || record.is_some() || drive.is_some() || start.is_some() || autoplay;
     Args {
         map,
         menu: tilerider::menu::starts_in_menu(menu_flag, map_given, scripted),
@@ -283,6 +296,7 @@ fn parse_args() -> Args {
         grab_nearest,
         boost_now,
         goto,
+        autoplay: autoplay.then_some(tilerider::autoplay::Autoplay { limit_secs: autoplay_secs, fast: autoplay_fast }),
     }
 }
 
@@ -401,6 +415,7 @@ fn main() {
         grab_nearest,
         boost_now,
         goto,
+        autoplay,
     } = parse_args();
     let mut app = App::new();
     app.add_plugins(
@@ -425,9 +440,10 @@ fn main() {
     )
     // Before the game: it reads the language the settings give.
     .add_plugins(tilerider::settings::SettingsPlugin::new(tilerider::settings::Overrides {
-        music: no_music.then_some(false),
+        // The AI player drives with the Smart scheme's brain, and plays silent.
+        music: (no_music || autoplay.is_some()).then_some(false),
         language: lang,
-        controls,
+        controls: if autoplay.is_some() { Some(tilerider::settings::ControlScheme::Smart) } else { controls },
     }))
     .add_plugins(TileRiderPlugin { map });
     if menu {
@@ -463,6 +479,9 @@ fn main() {
     if let Some(cell) = goto {
         app.insert_resource(GotoCell(cell));
         app.add_systems(Update, goto_once.run_if(in_state(GameState::Playing)));
+    }
+    if let Some(autoplay) = autoplay {
+        app.insert_resource(autoplay).insert_resource(tilerider::ai::planner::Planner::default());
     }
     if nav {
         app.init_resource::<tilerider::ai::navigation::NavDebug>();
