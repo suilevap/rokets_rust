@@ -39,6 +39,7 @@ cargo run --release -- -m LetItSnowDay
 | `--autoplay` | The AI player plays the map by itself (the Smart scheme's brain, orders from a planner: it collects the gears near its way and drives to the finish; the gun fires on its own) and the run ends with one line on stdout, `AUTOPLAY map=Escort result=won secs=123.4 deaths=2 objectives=3/7` (`result` is `won`, `lost` when the map started again, `timeout` or `error`; `objectives` are the gears), then exits. It needs no `--screenshot` and runs headless under `xvfb` (`?autoplay=1` in the browser, which prints nothing). Music off. `tools/autoplay_campaign.py --out table.md` runs the whole campaign map by map and writes a markdown table |
 | `--autoplay-secs N` | With `--autoplay`: the game seconds a map is given before it is `timeout` (default 300) |
 | `--autoplay-fast` | With `--autoplay`: run the game four times faster than the clock (a run takes a quarter of the time, as long as the machine keeps up) |
+| `--autoplay-mortal` | With `--autoplay`: the car takes every blow. Without it the AI player's car takes only a blow that could wreck it at full health (a big blast, a map's trap), so a run fails on the plan rather than on being worn down |
 | `--no-music` | Start with the level music off (`M` switches it while playing). Wins over the saved setting for this run. The maps' `PlayLevelMusic` actions play the songs of `assets/Sounds/Music` |
 
 **The map menu** has three tabs: *Campaign* (the 36 maps of `MapList.xml`, in
@@ -186,7 +187,7 @@ the `gh-pages` branch:
 
 The page's bottom-right corner names the build it serves (`PR #<n> · <sha>`
 for a preview, "dev" locally). URL parameters are the options without `--`:
-`map`, `start`, `car`, `drive`, `glow`, `flash`, `lang` and `autoplay` (`autoplay-secs`, `autoplay-fast`), for example
+`map`, `start`, `car`, `drive`, `glow`, `flash`, `lang` and `autoplay` (`autoplay-secs`, `autoplay-fast`, `autoplay-mortal`; a flag needs a value: `?autoplay=1`), for example
 `?map=LetItSnowDay`, `?map=Middleware&start=84,9.5` (next to the finish) or
 `?map=UnderPressure&start=74,56.5&glow=4` (an additive lamp, brighter).
 
