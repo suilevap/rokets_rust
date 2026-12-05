@@ -27,7 +27,7 @@ use tilerider::ai::{
     Navigation, Order, OrderEnded, OrderId, OrderKind, OrderOutcome, OrderQueue, OrderSource, OrderSystems, SharedTerrain, gather_blackboards, gather_things,
     tick_mode,
 };
-use tilerider::assist::{AssistPlugin, AssistSystems, Commanded, PlayerCommand};
+use tilerider::assist::{AssistPlugin, Commanded, PlayerCommand};
 use tilerider::car::CarRadius;
 use tilerider::car::control::{AutoAimVisible, Team};
 use tilerider::content::map::MapData;

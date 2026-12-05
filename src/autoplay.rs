@@ -26,6 +26,7 @@
 use bevy::prelude::*;
 
 use crate::controls::LocalPlayer;
+use crate::explosion::Tough;
 use crate::game::{ChangeMap, CurrentMapName, GameState};
 use crate::game_mode::Wreck;
 use crate::pickups::CoinCount;
@@ -63,11 +64,14 @@ pub struct Autoplay {
     pub limit_secs: f32,
     /// Run the game [`FAST_SPEED`] times faster than the clock.
     pub fast: bool,
+    /// The player's car takes every blow (`--autoplay-mortal`); otherwise it
+    /// is [`Tough`]: only a blow that could wreck it whole hurts it.
+    pub mortal: bool,
 }
 
 impl Default for Autoplay {
     fn default() -> Self {
-        Autoplay { limit_secs: DEFAULT_SECS, fast: false }
+        Autoplay { limit_secs: DEFAULT_SECS, fast: false, mortal: false }
     }
 }
 
@@ -105,8 +109,19 @@ impl Plugin for AutoplayPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Tally>()
             .add_systems(Startup, speed_up.run_if(resource_exists::<Autoplay>))
+            .add_systems(Update, toughen.run_if(resource_exists::<Autoplay>))
             .add_systems(Update, watch.run_if(in_state(GameState::Playing)).run_if(resource_exists::<Autoplay>))
             .add_systems(OnEnter(GameState::Failed), failed.run_if(resource_exists::<Autoplay>));
+    }
+}
+
+/// Makes every new player car [`Tough`] unless the run is `mortal`.
+fn toughen(mut commands: Commands, autoplay: Res<Autoplay>, cars: Query<Entity, (With<LocalPlayer>, Without<Tough>)>) {
+    if autoplay.mortal {
+        return;
+    }
+    for car in &cars {
+        commands.entity(car).insert(Tough);
     }
 }
 

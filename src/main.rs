@@ -23,7 +23,9 @@
 //! `--autoplay` lets the AI player play the map (`ai::planner`) and ends the
 //! run with one `AUTOPLAY map=… result=won|lost|timeout|error secs=… deaths=…
 //! objectives=…` line on stdout (`autoplay`); `--autoplay-secs N` is its
-//! game-time limit (default 300), `--autoplay-fast` runs the game four times
+//! game-time limit (default 300), `--autoplay-mortal` lets every blow hurt the
+//! car (otherwise only one that could wreck it whole: `explosion::Tough`),
+//! `--autoplay-fast` runs the game four times
 //! faster than the clock.
 //! `--size WxH` sets the window size (default 1280x720; e.g. 720x1280 to
 //! try portrait). `--glow X` sets how strongly the additive (HDR) light is
@@ -34,7 +36,7 @@
 //!
 //! In the browser the page's URL parameters are the options, without `--`:
 //! `?map=Middleware&start=84,9.5&drive=1,0:3&glow=4&lang=ru`. Only `map`,
-//! `start`, `car`, `drive`, `glow`, `flash`, `lang`, `nav`, `no-music`, `controls`, `lock-nearest`, `grab-nearest`, `boost-now`, `goto` and `autoplay` (`autoplay-secs`, `autoplay-fast`) apply there; the file-writing options are native only.
+//! `start`, `car`, `drive`, `glow`, `flash`, `lang`, `nav`, `no-music`, `controls`, `lock-nearest`, `grab-nearest`, `boost-now`, `goto` and `autoplay` (`autoplay-secs`, `autoplay-fast`, `autoplay-mortal`; a flag needs a value, `?autoplay=1`) apply there; the file-writing options are native only.
 
 use bevy::ecs::schedule::SystemCondition;
 use bevy::prelude::*;
@@ -111,7 +113,7 @@ mod web {
     }
 
     /// Options the browser build accepts, as URL parameters.
-    const WEB_OPTIONS: &[&str] = &["map", "menu", "tab", "start", "car", "drive", "glow", "flash", "lang", "nav", "no-music", "controls", "lock-nearest", "grab-nearest", "boost-now", "goto", "autoplay", "autoplay-secs", "autoplay-fast"];
+    const WEB_OPTIONS: &[&str] = &["map", "menu", "tab", "start", "car", "drive", "glow", "flash", "lang", "nav", "no-music", "controls", "lock-nearest", "grab-nearest", "boost-now", "goto", "autoplay", "autoplay-secs", "autoplay-fast", "autoplay-mortal"];
 
     /// `?map=Middleware&start=84,9.5` → `["--map", "Middleware", "--start", "84,9.5"]`.
     pub fn url_args() -> Vec<String> {
@@ -179,6 +181,7 @@ fn parse_args() -> Args {
     let mut autoplay = false;
     let mut autoplay_secs = tilerider::autoplay::DEFAULT_SECS;
     let mut autoplay_fast = false;
+    let mut autoplay_mortal = false;
     let mut shot: Option<ScreenshotRequest> = None;
     let mut frames = 90;
     let mut args = raw_args().into_iter();
@@ -259,6 +262,7 @@ fn parse_args() -> Args {
             "--autoplay" => autoplay = true,
             "--autoplay-secs" => autoplay_secs = args.next().and_then(|v| v.parse().ok()).unwrap_or(autoplay_secs),
             "--autoplay-fast" => autoplay_fast = true,
+            "--autoplay-mortal" => autoplay_mortal = true,
             "--frames" => frames = args.next().and_then(|v| v.parse().ok()).unwrap_or(frames),
             _ => {}
         }
@@ -296,7 +300,7 @@ fn parse_args() -> Args {
         grab_nearest,
         boost_now,
         goto,
-        autoplay: autoplay.then_some(tilerider::autoplay::Autoplay { limit_secs: autoplay_secs, fast: autoplay_fast }),
+        autoplay: autoplay.then_some(tilerider::autoplay::Autoplay { limit_secs: autoplay_secs, fast: autoplay_fast, mortal: autoplay_mortal }),
     }
 }
 

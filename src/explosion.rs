@@ -14,7 +14,8 @@
 //!   car held for the player's devices ([`LocalDevice`]) takes no blow
 //!   while the camera does not see it (`TakeDamage`: `LocalDevice &&
 //!   !IsInView`, C#'s view of the last frame drawn); an
-//!   [`Explosive`] that blows up when hit lights its fuse.
+//!   [`Explosive`] that blows up when hit lights its fuse. A [`Tough`]
+//!   car (the autoplay's) takes only a blow that could wreck it whole.
 //! - An [`Explosive`] blows up on touch (bombs) or a moment after a hit
 //!   (red boxes, which so set each other off).
 //!
@@ -56,6 +57,27 @@ impl Health {
     pub fn full(max: i32) -> Health {
         Health { hp: max, max }
     }
+}
+
+/// The autoplay's player car (`--autoplay`; new in the port): it takes only
+/// a blow that is [`lethal_by_design`], so the AI player is not worn down by
+/// the fights it walks into, but a map's real traps (a big blast, a crusher)
+/// still kill it. A run then fails on a plan's mistake, not on aim or
+/// dodging, which it does not have yet. A `DestroyEntity` of the map's still
+/// destroys it.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tough;
+
+/// A blow meant to kill at once: as big as the whole health it could take
+/// ([`Tough`]).
+pub fn lethal_by_design(damage: i32, max: i32) -> bool {
+    damage >= max
+}
+
+/// Whether a health of `max` points takes a blow of `damage`: always, unless
+/// it is [`Tough`] and the blow is not [`lethal_by_design`].
+pub fn takes_blow(tough: bool, damage: i32, max: i32) -> bool {
+    !tough || lethal_by_design(damage, max)
 }
 
 /// Blows up: on touch, or a moment after it is hit.
@@ -305,7 +327,7 @@ fn boom(map: &LoadedMap, particles: &mut Particles, rng: &mut SmallRng, at: Vec2
 fn take_hits(
     mut commands: Commands,
     mut hits: MessageReader<Hit>,
-    mut health: Query<(&mut Health, Option<&mut Shield>)>,
+    mut health: Query<(&mut Health, Option<&mut Shield>, Has<Tough>)>,
     held: Query<(&GlobalTransform, Option<&CarRadius>), With<LocalDevice>>,
     cameras: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     explosives: Query<(&Explosive, &Children), Without<Fuse>>,
@@ -320,8 +342,9 @@ fn take_hits(
         {
             continue;
         }
-        if let Ok((mut h, shield)) = health.get_mut(hit.target)
+        if let Ok((mut h, shield, tough)) = health.get_mut(hit.target)
             && h.hp > 0
+            && takes_blow(tough, hit.damage, h.max)
         {
             // The shield takes what it can first (`Shield.Spend`).
             let immortal = shield.as_ref().is_some_and(|s| s.is_immortal());
