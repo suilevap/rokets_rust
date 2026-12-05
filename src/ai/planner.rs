@@ -26,9 +26,14 @@
 //! the failures so far; the system ([`plan_orders`]) only finds the
 //! candidates (the navigation's paths) and gives the order. A goal whose order
 //! failed (no way, stuck, timed out) or was done without the goal being
-//! reached [`Planner::max_fails`] times is given up. It re-plans when its
-//! order ends and every [`Planner::replan_secs`] (a better goal, a goal that
-//! is gone), and starts afresh on every map and with every new car.
+//! reached [`Planner::max_fails`] times is given up. A death on the way
+//! (the car wrecked while the goal was in hand) gives the goal up at once
+//! ([`GoalEnd::Death`]): under autoplay the car only dies to blows meant to
+//! kill (`explosion::Tough`), so the way itself is deadly, and the same plan
+//! after the respawn would die the same death. The memory lasts through
+//! respawns; it re-plans when its order ends and every
+//! [`Planner::replan_secs`] (a better goal, a goal that is gone), and starts
+//! afresh on every map (a restart too).
 //!
 //! Not done (see the plan): doors and buttons, boxes and the magnet, hiding,
 //! exploring when nothing is known, goals that are kills or escorts, and the
@@ -48,6 +53,7 @@ use crate::content::actions::defs::OrderType;
 use crate::content::map::MapData;
 use crate::controls::{LocalPlayer, NoInput};
 use crate::game::{GameState, LoadedMap};
+use crate::game_mode::Wreck;
 use crate::pickups::Pickup;
 use crate::triggers::Triggers;
 
@@ -297,20 +303,37 @@ fn start_map(mut commands: Commands, mut planner: ResMut<Planner>, map: Res<Load
     commands.insert_resource(zones);
 }
 
-/// What the planner learns from how its order ended.
-fn note_end(planner: &mut Planner, outcome: OrderOutcome) {
+/// How the going for a goal ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoalEnd {
+    /// Its order ended.
+    Order(OrderOutcome),
+    /// The car was wrecked on the way.
+    Death,
+}
+
+/// The fails a goal's end adds, given `max_fails`: one for an order that
+/// failed, timed out or arrived without the goal being taken (it is still
+/// there, or the finish did not end the level), all of them for a death,
+/// none for an order that was cleared, superseded, cancelled or whose goal
+/// is gone.
+pub fn fails_for(end: GoalEnd, max_fails: u8) -> u8 {
+    match end {
+        GoalEnd::Death => max_fails,
+        GoalEnd::Order(OrderOutcome::Done | OrderOutcome::Failed | OrderOutcome::TimedOut) => 1,
+        GoalEnd::Order(OrderOutcome::Cleared | OrderOutcome::Gone | OrderOutcome::Superseded | OrderOutcome::Cancelled) => 0,
+    }
+}
+
+/// What the planner learns from how the goal in hand ended.
+fn note_end(planner: &mut Planner, end: GoalEnd) {
     let Some(held) = planner.held.take() else {
         return;
     };
-    match outcome {
-        // Arrived, and the goal is still there (or the finish did not end the
-        // level): that is one more try.
-        OrderOutcome::Done | OrderOutcome::Failed | OrderOutcome::TimedOut => {
-            *planner.fails.entry(held.key).or_default() += 1;
-        }
-        OrderOutcome::Cleared | OrderOutcome::Gone | OrderOutcome::Superseded | OrderOutcome::Cancelled => {}
-    }
-    debug!("planner: {:?} ended {outcome:?}; fails {}", held.key, planner.fails.get(&held.key).copied().unwrap_or(0));
+    let add = fails_for(end, planner.max_fails);
+    let fails = planner.fails.entry(held.key).or_default();
+    *fails = fails.saturating_add(add);
+    debug!("planner: {:?} ended {end:?}; fails {}", held.key, *fails);
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -324,8 +347,15 @@ fn plan_orders(
     triggers: Option<Res<Triggers>>,
     cars: Query<(Entity, &Position, Option<&OrderQueue>, Has<NoInput>), (With<LocalPlayer>, With<PlayerBrain>)>,
     pickups: Query<(Entity, &Transform), With<Pickup>>,
+    wrecked: Query<Entity, Added<Wreck>>,
 ) {
     let ended: Vec<OrderEnded> = ended.read().copied().collect();
+    // The car died going for the goal: before the car is looked for, as the
+    // wreck is no longer the player's.
+    if planner.car.is_some_and(|car| wrecked.contains(car)) {
+        note_end(&mut planner, GoalEnd::Death);
+        planner.since = f32::INFINITY;
+    }
     let Some((car, at, queue, off)) = cars.iter().next() else {
         return;
     };
@@ -336,7 +366,7 @@ fn plan_orders(
     }
     for e in ended.iter().filter(|e| e.car == car) {
         if planner.held.is_some_and(|h| h.order == e.id) {
-            note_end(&mut planner, e.outcome);
+            note_end(&mut planner, GoalEnd::Order(e.outcome));
             planner.since = f32::INFINITY;
         }
     }
