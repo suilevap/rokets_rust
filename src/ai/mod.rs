@@ -182,6 +182,7 @@ pub mod navigation;
 pub mod nodes;
 pub mod order_queue;
 pub mod orders;
+pub mod planner;
 pub mod player;
 pub mod trees;
 
@@ -248,6 +249,7 @@ impl Plugin for AiPlugin {
                 .tick_mode(tick_mode),
             order_queue::OrdersPlugin,
             player::PlayerBrainPlugin,
+            planner::PlannerPlugin,
         ))
         .configure_sets(
             FixedUpdate,

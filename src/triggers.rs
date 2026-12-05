@@ -121,6 +121,12 @@ impl Triggers {
         self.list.iter().find(|t| t.id == trigger).map(|t| t.subscribers.as_deref())
     }
 
+    /// Whether the trigger called `id` is armed and not used up: stepping on
+    /// it runs its actions (what an AI player's planner asks of a finish).
+    pub fn is_armed(&self, id: i64) -> bool {
+        self.list.iter().find(|t| t.id == id).is_some_and(|t| t.active && t.remaining > 0)
+    }
+
     /// The trigger at a point in map cells, if any.
     fn at(&self, x: f32, y: f32) -> Option<usize> {
         if x < 0.0 || y < 0.0 || x as usize >= self.width || y as usize >= self.height {
