@@ -38,6 +38,13 @@
 //! any free cell, so a buggy stuck between Escort's pillars, whose gaps are
 //! 0.04 units wider than it.
 //!
+//! Also new: the search keeps cars off the map's bombs ([`Hazard`],
+//! [`NavGraph::set_hazards`]). A leg that passes one nearer than the car's
+//! clearance is [`HAZARD_WEIGHT`] times dear, and a leg of the path found
+//! that still does gets two points round the bomb
+//! ([`NavGraph::avoid_hazards`]). C#'s cars drove over bombs unless a map's
+//! `ChangeAreaWeight` kept them off.
+//!
 //! # The search
 //!
 //! [`NavGraph::get_path`]: two points in the same area get the straight path.
@@ -230,6 +237,17 @@ pub struct NavGraph {
     /// The nodes of each area (`NavArea.Nodes`).
     lists: Vec<Vec<NodeId>>,
     area_map: AreaMap,
+    /// What a car must not touch ([`NavGraph::set_hazards`]).
+    hazards: Vec<Hazard>,
+}
+
+/// Something a car must keep clear of on its way: a bomb that goes off at a
+/// touch. New in the port, see [`NavGraph::get_path_for`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hazard {
+    pub at: Vec2,
+    /// Half its size, world units.
+    pub radius: f32,
 }
 
 /// `CenterNodeThresholdDistanceRate`.
@@ -237,6 +255,10 @@ const CENTER_NODE_THRESHOLD_DISTANCE_RATE: f32 = 1.1;
 /// How many times a link into an opening too narrow for the car counts
 /// ([`NavGraph::get_path_for`]).
 pub const NARROW_WEIGHT: f32 = 10.0;
+/// How many times a leg that passes too near a [`Hazard`] counts.
+pub const HAZARD_WEIGHT: f32 = 20.0;
+/// The room kept between a car's side and a hazard, world units.
+pub const HAZARD_MARGIN: f32 = 0.5;
 
 impl NavGraph {
     /// The graph of a map: `BuildFromDistanceField` over the grid's
@@ -267,6 +289,7 @@ impl NavGraph {
             areas: vec![None],
             lists: Vec::new(),
             area_map: AreaMap::new(width, height, cell),
+            hazards: Vec::new(),
         };
         let rects = extract_all_rectangles(width, height, distance, |x, y, d| d >= 0.0 && usable(x, y));
 
@@ -593,7 +616,7 @@ impl NavGraph {
     /// a cell wide, which on Escort is 0.04 units wider than the buggy.
     pub fn get_path_for(&self, start: Vec2, end: Vec2, room: f32) -> Option<NavPath> {
         if self.same_area(start, end) {
-            return Some(NavPath::new(vec![start, end], false));
+            return Some(NavPath::new(self.avoid_hazards(vec![start, end], room), false));
         }
         let start_nodes = self.get_nearest(start)?;
         if start_nodes.is_empty() {
@@ -606,7 +629,8 @@ impl NavGraph {
             // 0.001 marks the start nodes as reached.
             let node = &self.nodes[id];
             let narrow = if node.opening < room { NARROW_WEIGHT } else { 1.0 };
-            distances[id] = (NavGraph::distance_to(start, node) * narrow).max(0.001);
+            let risk = self.risk(start, node.pos, room);
+            distances[id] = (NavGraph::distance_to(start, node) * narrow * risk).max(0.001);
             queue.push_back(id);
         }
         let mut final_distance = f32::MAX;
@@ -614,15 +638,16 @@ impl NavGraph {
         while let Some(id) = queue.pop_front() {
             let node = &self.nodes[id];
             if self.in_area_of(end, node) {
-                let d = distances[id] + NavGraph::distance_to(end, node);
+                let d = distances[id] + NavGraph::distance_to(end, node) * self.risk(node.pos, end, room);
                 if d < final_distance {
                     final_distance = d;
                     final_node = Some(id);
                 }
             } else {
                 for (index, link) in node.links.iter().enumerate() {
-                    let narrow = self.nodes[link.to].opening < room;
-                    let d = distances[id] + if narrow { link.distance * NARROW_WEIGHT } else { link.distance };
+                    let to = &self.nodes[link.to];
+                    let narrow = if to.opening < room { NARROW_WEIGHT } else { 1.0 };
+                    let d = distances[id] + link.distance * narrow * self.risk(node.pos, to.pos, room);
                     if d < distances[link.to] || distances[link.to] == 0.0 {
                         distances[link.to] = d;
                         back[link.to] = Some(LinkRef { node: id, index });
@@ -652,7 +677,68 @@ impl NavGraph {
         points.push(start);
         points.reverse();
         blockers.reverse();
-        Some(NavPath::with_blockers(points, blockers, false))
+        Some(NavPath::with_blockers(self.avoid_hazards(points, room), blockers, false))
+    }
+
+    /// The hazards a car must keep clear of; the path search goes round them
+    /// ([`get_path_for`](Self::get_path_for)). They replace the ones before.
+    pub fn set_hazards(&mut self, hazards: Vec<Hazard>) {
+        self.hazards = hazards;
+    }
+
+    pub fn hazards(&self) -> &[Hazard] {
+        &self.hazards
+    }
+
+    /// How near a car that needs `room` may come to the hazard's middle.
+    fn clearance(hazard: &Hazard, room: f32) -> f32 {
+        hazard.radius + room * 0.5 + HAZARD_MARGIN
+    }
+
+    /// [`HAZARD_WEIGHT`] for a leg from `a` to `b` that passes a hazard
+    /// nearer than its [`clearance`](Self::clearance), else 1.
+    fn risk(&self, a: Vec2, b: Vec2, room: f32) -> f32 {
+        let near = self.hazards.iter().any(|h| distance_to_segment(h.at, a, b) < NavGraph::clearance(h, room));
+        if near { HAZARD_WEIGHT } else { 1.0 }
+    }
+
+    /// The path's points with a way round every hazard a leg passes too
+    /// near: two points beside the hazard, on the side the leg passes it
+    /// (or, if that is not floor, the other), so the car goes round it at its
+    /// clearance. A hazard at either end of a leg is not gone round (the car
+    /// is there already, or is sent there), nor one with no floor beside it.
+    pub fn avoid_hazards(&self, points: Vec<Vec2>, room: f32) -> Vec<Vec2> {
+        if self.hazards.is_empty() || points.len() < 2 {
+            return points;
+        }
+        let mut out = vec![points[0]];
+        for &b in &points[1..] {
+            let a = *out.last().expect("the path's start");
+            let along = (b - a).normalize_or_zero();
+            // Nearest along the leg first.
+            let mut near: Vec<(f32, &Hazard)> = self
+                .hazards
+                .iter()
+                .filter(|h| {
+                    let clear = NavGraph::clearance(h, room);
+                    distance_to_segment(h.at, a, b) < clear && h.at.distance(a) >= clear && h.at.distance(b) >= clear
+                })
+                .map(|h| ((h.at - a).dot(along), h))
+                .collect();
+            near.sort_by(|x, y| x.0.total_cmp(&y.0));
+            for (_, h) in near {
+                let clear = NavGraph::clearance(h, room) * 1.05;
+                let closest = closest_on_segment(h.at, a, b);
+                let side = (closest - h.at).try_normalize().unwrap_or(along.perp());
+                let round = |side: Vec2| [h.at + side * clear - along * clear, h.at + side * clear + along * clear];
+                let free = |ps: &[Vec2; 2]| ps.iter().all(|&p| self.area_at(p) != 0);
+                if let Some(ps) = [round(side), round(-side)].into_iter().find(|ps| free(ps)) {
+                    out.extend(ps);
+                }
+            }
+            out.push(b);
+        }
+        out
     }
 
     /// `NavNode.AddPointsToPath`: the way through a node, added backwards
@@ -677,6 +763,20 @@ impl NavGraph {
             Orientation::None => path.push(node.pos),
         }
     }
+}
+
+/// The point of the segment from `a` to `b` nearest `p`.
+fn closest_on_segment(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
+    let ab = b - a;
+    let len2 = ab.length_squared();
+    if len2 == 0.0 {
+        return a;
+    }
+    a + ab * ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+}
+
+fn distance_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    p.distance(closest_on_segment(p, a, b))
 }
 
 /// `Math.Sign(float)` as a float: -1, 0 or 1.

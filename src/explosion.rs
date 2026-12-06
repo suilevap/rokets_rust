@@ -231,6 +231,7 @@ fn blow_up_on_touch(
                 && bodies.get(other) == Ok(&RigidBody::Dynamic)
                 && let Ok(mut e) = commands.get_entity(this)
             {
+                debug!("bomb at {:?} set off by {other:?}", t.translation.truncate());
                 e.despawn();
                 run.write_batch(destroy_action(on_destroy, id));
                 explosions.write(Explosion {

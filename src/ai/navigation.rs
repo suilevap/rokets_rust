@@ -13,6 +13,9 @@
 //!   shared (an `Arc` around a lock): the trees' blackboards ask it for paths
 //!   from inside a tick, doors close and open links in it and an area's
 //!   weight can change.
+//! - The map's bombs (an [`Explosive`] set off by a touch) are the graph's
+//!   [`Hazard`]s, kept up to date as they appear and go off
+//!   ([`NavGraph::set_hazards`]): paths go round them. New in the port.
 //! - `ChangeAreaWeight(area, weight)` (`ActionRunner.ChangeAreaWeightRun`,
 //!   `MapManager.SetAreaWeight`): every node in the rectangle (map cells, y
 //!   down; its edges count) takes the weight, which multiplies the length of
@@ -49,7 +52,10 @@ use crate::map::grid::MapGrid;
 use crate::map::nav::Orientation;
 use crate::render::layers::Layer;
 use crate::render::lines::{LineMaterial, LineMeshBuilder};
-use crate::map::nav::{NavGraph, NavPath};
+use crate::map::nav::{Hazard, NavGraph, NavPath};
+use crate::assist::thing_radius;
+use crate::explosion::{Explosive, Trigger};
+use avian2d::prelude::Collider;
 use crate::units::CellSize;
 
 /// The map's [`NavGraph`], shared.
@@ -111,8 +117,33 @@ impl Plugin for NavigationPlugin {
     fn build(&self, app: &mut App) {
         app.add_map_action::<SetPath, _>(set_path)
             .add_map_action::<ChangeAreaWeight, _>(change_area_weight)
-            .add_systems(OnEnter(GameState::Playing), draw_graph.run_if(resource_exists::<NavDebug>));
+            .add_systems(OnEnter(GameState::Playing), draw_graph.run_if(resource_exists::<NavDebug>))
+            .add_systems(Update, track_hazards.run_if(in_state(GameState::Playing)));
     }
+}
+
+/// Keeps the graph's [`Hazard`]s to the map's bombs (an [`Explosive`] set off
+/// by a touch) as they come and go. New in the port.
+fn track_hazards(
+    navigation: Option<Res<Navigation>>,
+    added: Query<(), Added<Explosive>>,
+    mut removed: RemovedComponents<Explosive>,
+    bombs: Query<(&Transform, &Explosive, Option<&Collider>)>,
+) {
+    let Some(navigation) = navigation else {
+        return;
+    };
+    let gone = removed.read().count() > 0;
+    if !navigation.is_changed() && added.is_empty() && !gone {
+        return;
+    }
+    let hazards: Vec<Hazard> = bombs
+        .iter()
+        .filter(|(_, e, _)| matches!(e.trigger, Trigger::Touch))
+        .map(|(t, _, c)| Hazard { at: t.translation.truncate(), radius: thing_radius(c) })
+        .collect();
+    debug!("navigation: {} hazards", hazards.len());
+    navigation.write(|g| g.set_hazards(hazards));
 }
 
 /// `NavGraph.Draw`: the links, and the nodes a path crosses straight.

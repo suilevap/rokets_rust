@@ -7,7 +7,7 @@ use bevy::math::Vec2;
 use tilerider::content::map::MapData;
 use tilerider::map::grid::MapGrid;
 use tilerider::map::nav::rects::{IRect, extract_all_rectangles};
-use tilerider::map::nav::{Blocker, NavGraph, NavPath, Orientation};
+use tilerider::map::nav::{Blocker, Hazard, NavGraph, NavPath, Orientation};
 
 fn grid(rows: &str) -> MapGrid {
     let xml = format!(
@@ -226,6 +226,61 @@ fn a_narrow_gap_is_still_taken_when_it_is_the_only_way() {
     let (a, b) = (at(6.0, 2.0), at(6.0, 6.0));
     let path = nav.get_path_for(a, b, 2.0).expect("a path through the gap");
     assert_eq!(path.points(), nav.get_path(a, b).unwrap().points());
+}
+
+/// An open room, 13 by 7 cells inside.
+const OPEN_ROOM: &str =
+    "\n***************\n*.............*\n*.............*\n*.............*\n*.............*\n*.............*\n*.............*\n*.............*\n***************\n";
+
+/// How near the path's legs come to `p`.
+fn nearest_pass(path: &NavPath, p: Vec2) -> f32 {
+    path.points()
+        .windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let ab = b - a;
+            let t = if ab.length_squared() == 0.0 { 0.0 } else { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) };
+            p.distance(a + ab * t)
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
+#[test]
+fn a_path_goes_round_a_bomb_in_the_way() {
+    let g = grid(OPEN_ROOM);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b, bomb) = (at(2.0, 4.0), at(12.0, 4.0), at(7.0, 4.0));
+    assert!(nearest_pass(&nav.get_path_for(a, b, 1.5).unwrap(), bomb) < 0.1, "straight over it with no hazards");
+    nav.set_hazards(vec![Hazard { at: bomb, radius: 0.4 }]);
+    let path = nav.get_path_for(a, b, 1.5).expect("a path");
+    // The car's side keeps clear of the bomb.
+    assert!(nearest_pass(&path, bomb) > 0.4 + 0.75, "{:?}", path.points());
+    assert_eq!(path.points()[0], a);
+    assert_eq!(*path.points().last().unwrap(), b);
+    for p in path.points() {
+        assert!(free(&g, *p), "{p:?} is in a wall");
+    }
+}
+
+#[test]
+fn a_bomb_at_the_end_is_still_driven_to() {
+    let g = grid(OPEN_ROOM);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b) = (at(2.0, 4.0), at(12.0, 4.0));
+    nav.set_hazards(vec![Hazard { at: b, radius: 0.4 }]);
+    let path = nav.get_path_for(a, b, 1.5).expect("a path");
+    assert_eq!(path.points(), &[a, b]);
+}
+
+#[test]
+fn a_way_with_a_bomb_is_dear() {
+    let g = grid(GAP_AND_WAY_ROUND);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b) = (at(6.0, 2.0), at(6.0, 6.0));
+    // Room for the gap, but a bomb sits in it: the way round.
+    nav.set_hazards(vec![Hazard { at: at(6.0, 4.0), radius: 0.4 }]);
+    let path = nav.get_path_for(a, b, 1.0).expect("a path");
+    assert!(right_most(&path) > 10.0, "{:?}", path.points());
 }
 
 /// Two rooms with an alcove each and nothing between them.
