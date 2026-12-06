@@ -46,10 +46,11 @@ use bevy::prelude::*;
 
 use crate::content::actions::ActionRef;
 use crate::ai::navigation::Navigation;
-use crate::ai::nodes::plan_path;
+use crate::ai::nodes::{plan_path, room_for};
 use crate::ai::order_queue::{OrderEnded, OrderGiver, OrderId, OrderKind, OrderMode, OrderOutcome, OrderQueue, OrderSource, OrderSystems};
 use crate::ai::player::PlayerBrain;
 use crate::content::actions::defs::OrderType;
+use crate::car::CarRadius;
 use crate::content::map::MapData;
 use crate::controls::{LocalPlayer, NoInput};
 use crate::game::{GameState, LoadedMap};
@@ -345,7 +346,7 @@ fn plan_orders(
     nav: Option<Res<Navigation>>,
     zones: Option<Res<WinZones>>,
     triggers: Option<Res<Triggers>>,
-    cars: Query<(Entity, &Position, Option<&OrderQueue>, Has<NoInput>), (With<LocalPlayer>, With<PlayerBrain>)>,
+    cars: Query<(Entity, &Position, Option<&OrderQueue>, Has<NoInput>, Option<&CarRadius>), (With<LocalPlayer>, With<PlayerBrain>)>,
     pickups: Query<(Entity, &Transform), With<Pickup>>,
     wrecked: Query<Entity, Added<Wreck>>,
 ) {
@@ -356,7 +357,7 @@ fn plan_orders(
         note_end(&mut planner, GoalEnd::Death);
         planner.since = f32::INFINITY;
     }
-    let Some((car, at, queue, off)) = cars.iter().next() else {
+    let Some((car, at, queue, off, radius)) = cars.iter().next() else {
         return;
     };
     if planner.car != Some(car) {
@@ -386,9 +387,10 @@ fn plan_orders(
 
     let from = at.0;
     let nav = nav.as_deref();
+    let room = radius.map_or(0.0, |r| room_for(r.0));
     let cost = |to: Vec2| -> Option<f32> {
         match nav {
-            Some(nav) => match plan_path(Some(nav), from, to) {
+            Some(nav) => match plan_path(Some(nav), from, to, room) {
                 Ok(path) => Some(path.full_length()),
                 Err(blocker) => {
                     debug!("planner: no way from {from:?} to {to:?} (blocked by {blocker:?})");

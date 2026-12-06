@@ -32,6 +32,12 @@
 //! A link's length is the distance between its nodes times the weight of the
 //! node it leaves (`AddLink`, `SetWeight`).
 //!
+//! New in the port: every node knows how wide the way through it is
+//! ([`NavNode::opening`]), and [`NavGraph::get_path_for`] makes a gap
+//! narrower than the car dear ([`NARROW_WEIGHT`]). C# sent every car through
+//! any free cell, so a buggy stuck between Escort's pillars, whose gaps are
+//! 0.04 units wider than it.
+//!
 //! # The search
 //!
 //! [`NavGraph::get_path`]: two points in the same area get the straight path.
@@ -119,6 +125,11 @@ pub struct NavNode {
     pub areas: Vec<AreaId>,
     pub weight: f32,
     pub orientation: Orientation,
+    /// How wide the way through the node is, world units: the free span
+    /// across the overlap it stands in (or of the area it is the middle of,
+    /// or of the one-cell area it stands for). New in the port: C# had no
+    /// such width, see [`NavGraph::get_path_for`].
+    pub opening: f32,
 }
 
 impl NavNode {
@@ -223,6 +234,9 @@ pub struct NavGraph {
 
 /// `CenterNodeThresholdDistanceRate`.
 const CENTER_NODE_THRESHOLD_DISTANCE_RATE: f32 = 1.1;
+/// How many times a link into an opening too narrow for the car counts
+/// ([`NavGraph::get_path_for`]).
+pub const NARROW_WEIGHT: f32 = 10.0;
 
 impl NavGraph {
     /// The graph of a map: `BuildFromDistanceField` over the grid's
@@ -289,6 +303,7 @@ impl NavGraph {
                     if overlap.w > 2 || overlap.h > 2 {
                         let node = graph.add_node(at(overlap.center()));
                         graph.nodes[node].orientation = orientation(overlap);
+                        graph.nodes[node].opening = opening(overlap, half);
                         graph.join(node, id1, id2);
                     }
                 }
@@ -310,6 +325,7 @@ impl NavGraph {
                 0 => {}
                 1 => {
                     let node = graph.add_node(at(r1.center()));
+                    graph.nodes[node].opening = cell;
                     graph.join(node, id1, touched[0]);
                 }
                 2 => {
@@ -324,10 +340,12 @@ impl NavGraph {
                         let node1 = graph.add_node(at(overlap.center()));
                         graph.join(node1, id1, id2);
                         graph.nodes[node1].orientation = orientation(overlap);
+                        graph.nodes[node1].opening = opening(overlap, half);
                         let overlap = r1.intersection(&graph.rect(id3));
                         let node2 = graph.add_node(at(overlap.center()));
                         graph.join(node2, id1, id3);
                         graph.nodes[node2].orientation = orientation(overlap);
+                        graph.nodes[node2].opening = opening(overlap, half);
                         graph.link_between(node1, node2);
                     }
                 }
@@ -348,7 +366,7 @@ impl NavGraph {
     /// `AddNode`.
     pub fn add_node(&mut self, pos: Vec2) -> NodeId {
         let id = self.nodes.len();
-        self.nodes.push(NavNode { id, pos, links: Vec::new(), areas: Vec::new(), weight: 1.0, orientation: Orientation::None });
+        self.nodes.push(NavNode { id, pos, links: Vec::new(), areas: Vec::new(), weight: 1.0, orientation: Orientation::None, opening: f32::INFINITY });
         id
     }
 
@@ -437,6 +455,8 @@ impl NavGraph {
                         Some(c) => c,
                         None => {
                             let c = self.add_node(center);
+                            let r = self.rect(area);
+                            self.nodes[c].opening = (r.w.min(r.h) - 2).max(0) as f32 * self.cell * 0.5;
                             self.nodes[c].areas.push(area);
                             self.lists[list].push(c);
                             central = Some(c);
@@ -558,8 +578,20 @@ impl NavGraph {
     }
 
     /// `GetPath`: the way from `start` to `end`, or `None` when `start` is
-    /// outside the areas or no node of its area leads to `end`'s.
+    /// outside the areas or no node of its area leads to `end`'s. Every
+    /// opening counts as wide enough, as in C#.
     pub fn get_path(&self, start: Vec2, end: Vec2) -> Option<NavPath> {
+        self.get_path_for(start, end, 0.0)
+    }
+
+    /// [`get_path`](Self::get_path) for a car that needs `room` world units
+    /// to pass: the way into a node whose [`NavNode::opening`] is narrower
+    /// (a link, or the first leg from `start`) costs [`NARROW_WEIGHT`] times
+    /// its length, so the search goes round a
+    /// gap the car would stick in when there is a way round, and through it
+    /// when there is none. New in the port: C# sent its cars through any gap
+    /// a cell wide, which on Escort is 0.04 units wider than the buggy.
+    pub fn get_path_for(&self, start: Vec2, end: Vec2, room: f32) -> Option<NavPath> {
         if self.same_area(start, end) {
             return Some(NavPath::new(vec![start, end], false));
         }
@@ -572,7 +604,9 @@ impl NavGraph {
         let mut queue: VecDeque<NodeId> = VecDeque::new();
         for &id in start_nodes {
             // 0.001 marks the start nodes as reached.
-            distances[id] = NavGraph::distance_to(start, &self.nodes[id]).max(0.001);
+            let node = &self.nodes[id];
+            let narrow = if node.opening < room { NARROW_WEIGHT } else { 1.0 };
+            distances[id] = (NavGraph::distance_to(start, node) * narrow).max(0.001);
             queue.push_back(id);
         }
         let mut final_distance = f32::MAX;
@@ -587,7 +621,8 @@ impl NavGraph {
                 }
             } else {
                 for (index, link) in node.links.iter().enumerate() {
-                    let d = distances[id] + link.distance;
+                    let narrow = self.nodes[link.to].opening < room;
+                    let d = distances[id] + if narrow { link.distance * NARROW_WEIGHT } else { link.distance };
                     if d < distances[link.to] || distances[link.to] == 0.0 {
                         distances[link.to] = d;
                         back[link.to] = Some(LinkRef { node: id, index });
@@ -653,6 +688,12 @@ fn sign(v: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// The free span across an overlap of two areas (half cells, each area grown
+/// by one on every side), world units: its long side less the growth.
+fn opening(overlap: IRect, half: f32) -> f32 {
+    (overlap.w.max(overlap.h) - 2).max(0) as f32 * half
 }
 
 /// An overlap taller than wide is crossed along x.

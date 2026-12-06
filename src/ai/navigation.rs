@@ -81,6 +81,12 @@ impl Navigation {
     pub fn get_path(&self, start: Vec2, end: Vec2) -> Option<NavPath> {
         self.read(|graph| graph.get_path(start, end))
     }
+
+    /// The way for a car that needs `room` world units to pass
+    /// ([`NavGraph::get_path_for`]).
+    pub fn get_path_for(&self, start: Vec2, end: Vec2, room: f32) -> Option<NavPath> {
+        self.read(|graph| graph.get_path_for(start, end, room))
+    }
 }
 
 /// The map's floor plan ([`Terrain`](crate::map::terrain::Terrain)), shared

@@ -59,7 +59,7 @@ use crate::ai::order_queue::OrderKind;
 use crate::ai::orders::Orders;
 use crate::map::nav::NavPath;
 
-use super::path::{arrived, follow_stick, plan_path};
+use super::path::{arrived, follow_stick, plan_path, room_for};
 
 /// A drive that has not arrived by then is given up, s.
 pub const TIMEOUT_SECS: f32 = 30.0;
@@ -186,8 +186,8 @@ pub fn step(h: &mut Going, s: &Scene, plan: &mut dyn FnMut(Vec2, Vec2) -> Option
 /// The player's way to a point: the navigation's path, and where the graph
 /// has no way (or there is no graph) a straight line if no wall is in it. A
 /// path a closed door blocks is no way.
-pub fn plan_drive(nav: Option<&Navigation>, blocked: &dyn Fn(Vec2, Vec2) -> bool, from: Vec2, to: Vec2) -> Option<NavPath> {
-    match plan_path(nav, from, to) {
+pub fn plan_drive(nav: Option<&Navigation>, blocked: &dyn Fn(Vec2, Vec2) -> bool, from: Vec2, to: Vec2, room: f32) -> Option<NavPath> {
+    match plan_path(nav, from, to, room) {
         Ok(path) => Some(path),
         Err(None) if !blocked(from, to) => Some(NavPath::new(vec![from, to], false)),
         Err(_) => None,
@@ -218,7 +218,7 @@ impl BtAction<AiBlackboard, Orders> for GoToPoint {
         // A point under the car needs no path: the first step arrives.
         if !arrived(None, bb.pos, to, bb.radius, MIN_DIST) {
             let blocked = |a: Vec2, b: Vec2| bb.line_collides(a, b);
-            let Some(path) = plan_drive(bb.nav.as_ref(), &blocked, bb.pos, to) else {
+            let Some(path) = plan_drive(bb.nav.as_ref(), &blocked, bb.pos, to, room_for(bb.radius)) else {
                 bb.refuse(to);
                 return None;
             };
@@ -237,7 +237,8 @@ impl BtAction<AiBlackboard, Orders> for GoToPoint {
         let out = {
             let blocked = |a: Vec2, b: Vec2| bb.line_collides(a, b);
             let nav = bb.nav.as_ref();
-            step(&mut state.going, &scene, &mut |from, to| plan_drive(nav, &blocked, from, to))
+            let room = room_for(bb.radius);
+            step(&mut state.going, &scene, &mut |from, to| plan_drive(nav, &blocked, from, to, room))
         };
         state.finished = out.finished;
         Orders { move_dir: out.stick, ..Orders::default() }
