@@ -175,6 +175,7 @@
 //! state: the running path is logged on change instead, with
 //! `RUST_LOG=tilerider::ai=debug`); `TurretAiFireToAnyone`.
 
+pub mod avoid;
 pub mod blackboard;
 pub mod fire;
 pub mod fire_blocks;
@@ -494,6 +495,7 @@ pub fn gather_blackboards(
     terrain: Option<Res<SharedTerrain>>,
     mut foes: Local<Vec<Foe>>,
     mut mates: Local<Vec<Mate>>,
+    models: Query<(&crate::car::Car, &ComputedAngularInertia, &LinearDamping, &AngularDamping, Option<&AngularVelocity>)>,
 ) {
     let dt = time.delta_secs();
     if physics.is_paused() || dt <= 0.0 {
@@ -586,6 +588,18 @@ pub fn gather_blackboards(
         // runs, not every step (that would cast sight lines to every enemy
         // in range each step); a `Replace` forces a think at once.
         blackboard.gather(dt, running || players.contains(own), body, &foes, &blocked);
+        // For looking ahead through the car's handling (`avoid`).
+        let model = models.get(own).ok();
+        blackboard.angular_velocity = model.and_then(|m| m.4).map_or(0.0, |w| w.0);
+        blackboard.model = model.map(|(car, inertia, linear, angular, _)| crate::car::predict::CarModel {
+            params: car.params,
+            drive: car.drive,
+            mass: car.params.mass,
+            inertia: inertia.value(),
+            linear_damping: linear.0,
+            angular_damping: angular.0,
+            max_angular_velocity: crate::car::MAX_ANGULAR_VELOCITY,
+        });
         blackboard.gun_ready = weapon.is_some_and(Weapon::can_shoot);
         if blackboard.watch_friends {
             blackboard.gather_mates(own, &mates);

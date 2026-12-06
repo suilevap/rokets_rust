@@ -104,6 +104,7 @@ use flatbt_bevy::Tick;
 use super::navigation::Navigation;
 use super::order_queue::{Order, OrderId, OrderKind, OrderQueue};
 use super::player::PlayerView;
+use crate::car::predict::{CarModel, Pose};
 use crate::map::nav::{Blocker, NavPath};
 use crate::map::terrain::Terrain;
 use crate::weapon::model::{FireRange, closer_by_chebyshev, due};
@@ -350,6 +351,11 @@ pub struct AiBlackboard {
     pub gun: Option<Gun>,
     /// `Entity.Speed`.
     pub velocity: Vec2,
+    /// World radians a second.
+    pub angular_velocity: f32,
+    /// The car's driving model, for looking ahead (`ai::avoid`); `None` for a
+    /// body that is not a `Car`. New in the port.
+    pub model: Option<CarModel>,
     /// `Entity.Radius`.
     pub radius: f32,
     /// `!Entity.IsStatic`.
@@ -513,6 +519,8 @@ impl AiBlackboard {
             team: 0,
             gun: None,
             velocity: Vec2::ZERO,
+            angular_velocity: 0.0,
+            model: None,
             radius: 0.0,
             can_move: true,
             stick: Vec2::ZERO,
@@ -914,6 +922,25 @@ impl AiBlackboard {
 
     /// `MapManager.LineCollide` between two world points on the floor plan
     /// (nothing is in the way with none).
+    /// A path-following stick that keeps the car off the map's bombs: local
+    /// avoidance through the car's own model ([`crate::ai::avoid`]), or, for a
+    /// body with no model, the plain steer-off
+    /// ([`crate::map::nav::NavGraph::steer_off_hazards`]). New in the port.
+    pub fn keep_off_hazards(&self, stick: Vec2) -> Vec2 {
+        let Some(nav) = self.nav.as_ref() else {
+            return stick;
+        };
+        let room = crate::ai::nodes::room_for(self.radius);
+        match self.model {
+            Some(model) => {
+                let start = Pose { pos: self.pos, angle: self.heading, velocity: self.velocity, angular_velocity: self.angular_velocity };
+                let hazards = nav.read(|g| g.hazards().to_vec());
+                crate::ai::avoid::avoid(&model, start, stick, &hazards, room, &|a, b| self.line_collides(a, b))
+            }
+            None => nav.steer_off_hazards(stick, self.pos, self.velocity, room),
+        }
+    }
+
     pub fn line_collides(&self, a: Vec2, b: Vec2) -> bool {
         self.terrain.as_ref().is_some_and(|t| t.line_collides(a, b))
     }
