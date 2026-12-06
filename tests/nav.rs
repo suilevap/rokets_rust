@@ -169,6 +169,65 @@ fn weights_make_a_way_dear() {
     }
 }
 
+/// Two rooms one above the other: a gap one cell wide straight between
+/// them, and a way three cells wide at the right end.
+///
+/// ```text
+/// ***************
+/// *.............*
+/// *.............*
+/// *.............*
+/// ******.****...*
+/// *.............*
+/// *.............*
+/// *.............*
+/// ***************
+/// ```
+const GAP_AND_WAY_ROUND: &str =
+    "\n***************\n*.............*\n*.............*\n*.............*\n******.****...*\n*.............*\n*.............*\n*.............*\n***************\n";
+
+/// The same rooms with only the gap.
+const ONLY_A_GAP: &str =
+    "\n***************\n*.............*\n*.............*\n*.............*\n******.********\n*.............*\n*.............*\n*.............*\n***************\n";
+
+/// The farthest right a path goes, map cells.
+fn right_most(p: &NavPath) -> f32 {
+    p.points().iter().map(|p| p.x).fold(f32::MIN, f32::max)
+}
+
+#[test]
+fn openings_are_as_wide_as_the_free_span() {
+    let g = grid(GAP_AND_WAY_ROUND);
+    let nav = NavGraph::from_grid(&g, 1.0);
+    // The gap's node is one cell wide; the way round is three.
+    let near = |p: Vec2| nav.nodes().iter().filter(|n| n.pos.distance(p) < 1.0).map(|n| n.opening).fold(f32::INFINITY, f32::min);
+    assert_eq!(near(at(6.0, 4.0)), 1.0);
+    assert_eq!(near(at(12.0, 4.0)), 3.0);
+}
+
+#[test]
+fn a_car_too_wide_for_a_gap_goes_round_it() {
+    let g = grid(GAP_AND_WAY_ROUND);
+    let nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b) = (at(6.0, 2.0), at(6.0, 6.0));
+    // As in C#: straight through the gap.
+    let through = nav.get_path(a, b).expect("a path");
+    assert!(right_most(&through) < 8.0, "{:?}", through.points());
+    assert_eq!(nav.get_path_for(a, b, 1.0).unwrap().points(), through.points(), "a gap as wide as the car's room is wide enough");
+    // A car that needs two cells takes the way round.
+    let round = nav.get_path_for(a, b, 2.0).expect("a path");
+    assert!(right_most(&round) > 10.0, "{:?}", round.points());
+}
+
+#[test]
+fn a_narrow_gap_is_still_taken_when_it_is_the_only_way() {
+    let g = grid(ONLY_A_GAP);
+    let nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b) = (at(6.0, 2.0), at(6.0, 6.0));
+    let path = nav.get_path_for(a, b, 2.0).expect("a path through the gap");
+    assert_eq!(path.points(), nav.get_path(a, b).unwrap().points());
+}
+
 /// Two rooms with an alcove each and nothing between them.
 const ALCOVES: &str = "\n***********\n*....*....*\n*....*....*\n*....*....*\n**.*****.**\n**.*****.**\n***********\n";
 

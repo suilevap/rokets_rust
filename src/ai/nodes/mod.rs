@@ -68,7 +68,7 @@ pub use condition::{Condition, ThinkTimer, TimerState, WhileTargetAlive, has_liv
 pub use optional::{Optional, optional, optional_required};
 pub use parallel::{All, all};
 pub use path::{
-    FollowBy, MoveBase, MoveParams, MoveToPoint, MoveToRandomVisiblePosition, PositionFn, arrived, follow_stick, go_to_position, plan_path,
+    FollowBy, MoveBase, MoveParams, MoveToPoint, MoveToRandomVisiblePosition, PositionFn, arrived, follow_stick, go_to_position, plan_path, room_for,
     to_go_world,
 };
 pub use go_to::{Driving, Finish, GoToPoint, Going, REPLAN_SECS, STUCK_DIST, STUCK_SECS, Scene, Step, TIMEOUT_SECS, plan_drive, step};

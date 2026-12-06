@@ -152,7 +152,7 @@ pub fn go_to_position(bb: &mut AiBlackboard, pos: Vec2) -> bool {
     if pos == Vec2::ZERO {
         return false;
     }
-    match plan_path(bb.nav.as_ref(), bb.pos, pos) {
+    match plan_path(bb.nav.as_ref(), bb.pos, pos, room_for(bb.radius)) {
         Ok(path) => {
             bb.path = Some(path);
             bb.target_position = pos;
@@ -166,12 +166,26 @@ pub fn go_to_position(bb: &mut AiBlackboard, pos: Vec2) -> bool {
     }
 }
 
+/// How much of its length ([`room_for`]) a gap must be for a car to go
+/// through it without sticking: it turns as it goes in, so its width alone is
+/// not enough. New in the port.
+pub const ROOM_OF_LENGTH: f32 = 0.85;
+
+/// The gap a car of `radius` (`Entity.Radius`: half its longer side) needs,
+/// world units. The buggy (2.03 units long) needs 1.73: Escort's 1.5-unit
+/// gaps between pillars are too narrow, a 2-unit corridor is not.
+pub fn room_for(radius: f32) -> f32 {
+    2.0 * radius * ROOM_OF_LENGTH
+}
+
 /// The part of `GoToPosition` that asks the navigation (shared with the
 /// player's `GoToPoint`): a path from `from` to `to` that nothing blocks, or the
 /// first thing that blocks it (`Err(Some)`, a closed door), or `Err(None)`
-/// for no way at all (or no navigation graph).
-pub fn plan_path(nav: Option<&Navigation>, from: Vec2, to: Vec2) -> Result<NavPath, Option<Blocker>> {
-    match nav.and_then(|nav| nav.get_path(from, to)) {
+/// for no way at all (or no navigation graph). `room` is how wide a gap the
+/// car needs ([`room_for`]); narrower ones are gone round where there is a
+/// way round.
+pub fn plan_path(nav: Option<&Navigation>, from: Vec2, to: Vec2, room: f32) -> Result<NavPath, Option<Blocker>> {
+    match nav.and_then(|nav| nav.get_path_for(from, to, room)) {
         Some(path) if path.blockers().is_empty() => Ok(path),
         Some(path) => Err(path.blockers().first().copied().flatten()),
         None => Err(None),
