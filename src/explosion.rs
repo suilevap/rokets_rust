@@ -218,7 +218,7 @@ fn blow_up_on_touch(
     mut commands: Commands,
     mut started: MessageReader<CollisionStart>,
     explosives: Query<(&Explosive, &Transform, Option<&OnDestroy>, Option<&MapId>)>,
-    bodies: Query<&RigidBody, Without<Sensor>>,
+    bodies: Query<(&RigidBody, Has<crate::controls::LocalPlayer>, &Transform), Without<Sensor>>,
     mut explosions: MessageWriter<Explosion>,
     mut run: MessageWriter<RunAction>,
 ) {
@@ -228,9 +228,10 @@ fn blow_up_on_touch(
                 continue;
             };
             if explosive.trigger == Trigger::Touch
-                && bodies.get(other) == Ok(&RigidBody::Dynamic)
+                && let Ok((&RigidBody::Dynamic, player, at)) = bodies.get(other)
                 && let Ok(mut e) = commands.get_entity(this)
             {
+                debug!("bomb at {:?} set off by {other:?} at {:?} (the player's car: {player})", t.translation.truncate(), at.translation.truncate());
                 e.despawn();
                 run.write_batch(destroy_action(on_destroy, id));
                 explosions.write(Explosion {

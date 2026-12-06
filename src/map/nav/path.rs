@@ -21,6 +21,12 @@
 //!   fallen too far behind. C# used the distance it had measured before the
 //!   move, so a step forward was never pulled back.
 //!
+//! - New in the port: *gates* ([`NavPath::with_gates`]), points the carrot
+//!   does not run past until the car has come within its minimum distance of
+//!   them. The way round a bomb is made of gates: at speed the carrot runs
+//!   many units ahead, and a car steering at it would cut the corner over
+//!   the bomb.
+//!
 //! Not ported: `Draw` (debug drawing: see `ai::navigation`).
 
 use bevy::math::Vec2;
@@ -39,6 +45,9 @@ pub struct NavPath {
     current_position: Vec2,
     closed: bool,
     blockers: Vec<Option<Blocker>>,
+    /// Each gate not yet reached, in order: the way along the path to it and
+    /// where it is.
+    gates: Vec<(f32, Vec2)>,
 }
 
 impl NavPath {
@@ -61,7 +70,29 @@ impl NavPath {
             path,
             closed,
             blockers,
+            gates: Vec::new(),
         }
+    }
+
+    /// The path with the points at `gates` (indices, rising) made gates: the
+    /// carrot waits at each until the car has come near it. Not for a closed
+    /// path, whose carrot goes round and round.
+    pub fn with_gates(mut self, gates: &[usize]) -> NavPath {
+        let mut along = 0.0;
+        let mut at = Vec::with_capacity(self.path.len());
+        for (i, p) in self.path.iter().enumerate() {
+            if i > 0 {
+                along += self.path[i - 1].distance(*p);
+            }
+            at.push(along);
+        }
+        self.gates = gates.iter().filter_map(|&i| Some((*at.get(i)?, self.path[i]))).collect();
+        self
+    }
+
+    /// How many gates the car has still to reach.
+    pub fn gates_left(&self) -> usize {
+        self.gates.len()
     }
 
     /// `FullLength`.
@@ -158,6 +189,10 @@ impl NavPath {
     /// is under `max_distance` from it, and is pulled back if the car has
     /// fallen further behind than that. Returns whether the path goes on.
     pub fn update(&mut self, position: Vec2, dist: f32, min_distance: f32, max_distance: f32) -> bool {
+        // A gate the car has come near is open.
+        while self.gates.first().is_some_and(|&(_, at)| at.distance(position) < min_distance.max(1.0)) {
+            self.gates.remove(0);
+        }
         let mut d = self.current_position.distance(position);
         let mut i = 8;
         while d < min_distance && !self.end_path && i > 0 {
@@ -167,6 +202,13 @@ impl NavPath {
         }
         if d < max_distance && !self.end_path {
             self.update_position(dist);
+            d = self.current_position.distance(position);
+        }
+        // The carrot waits at the next gate.
+        if let Some(&(gate, _)) = self.gates.first()
+            && self.distance > gate
+        {
+            self.update_position(gate - self.distance);
             d = self.current_position.distance(position);
         }
         // Too far ahead of the car: back, a step at a time while that brings

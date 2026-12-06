@@ -7,7 +7,7 @@ use bevy::math::Vec2;
 use tilerider::content::map::MapData;
 use tilerider::map::grid::MapGrid;
 use tilerider::map::nav::rects::{IRect, extract_all_rectangles};
-use tilerider::map::nav::{Blocker, NavGraph, NavPath, Orientation};
+use tilerider::map::nav::{Blocker, Hazard, NavGraph, NavPath, Orientation};
 
 fn grid(rows: &str) -> MapGrid {
     let xml = format!(
@@ -228,6 +228,76 @@ fn a_narrow_gap_is_still_taken_when_it_is_the_only_way() {
     assert_eq!(path.points(), nav.get_path(a, b).unwrap().points());
 }
 
+/// An open room, 13 by 7 cells inside.
+const OPEN_ROOM: &str =
+    "\n***************\n*.............*\n*.............*\n*.............*\n*.............*\n*.............*\n*.............*\n*.............*\n***************\n";
+
+/// How near the path's legs come to `p`.
+fn nearest_pass(path: &NavPath, p: Vec2) -> f32 {
+    path.points()
+        .windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let ab = b - a;
+            let t = if ab.length_squared() == 0.0 { 0.0 } else { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) };
+            p.distance(a + ab * t)
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
+#[test]
+fn a_path_goes_round_a_bomb_in_the_way() {
+    let g = grid(OPEN_ROOM);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b, bomb) = (at(2.0, 4.0), at(12.0, 4.0), at(7.0, 4.0));
+    assert!(nearest_pass(&nav.get_path_for(a, b, 1.5).unwrap(), bomb) < 0.1, "straight over it with no hazards");
+    nav.set_hazards(vec![Hazard { at: bomb, radius: 0.4 }]);
+    let path = nav.get_path_for(a, b, 1.5).expect("a path");
+    assert_eq!(path.gates_left(), 2, "the way round is gates");
+    // The car's side keeps clear of the bomb.
+    assert!(nearest_pass(&path, bomb) > 0.4 + 0.75, "{:?}", path.points());
+    assert_eq!(path.points()[0], a);
+    assert_eq!(*path.points().last().unwrap(), b);
+    for p in path.points() {
+        assert!(free(&g, *p), "{p:?} is in a wall");
+    }
+}
+
+#[test]
+fn bombs_close_together_are_gone_round_as_one() {
+    let g = grid(OPEN_ROOM);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b) = (at(1.0, 4.0), at(13.0, 4.0));
+    // Two bombs a cell apart across the way, as on DeadCity.
+    let bombs = [at(6.5, 4.0), at(7.5, 4.5)];
+    nav.set_hazards(bombs.iter().map(|&at| Hazard { at, radius: 0.4 }).collect());
+    let path = nav.get_path_for(a, b, 1.5).expect("a path");
+    for bomb in bombs {
+        assert!(nearest_pass(&path, bomb) > 0.4 + 0.75, "{bomb:?}: {:?}", path.points());
+    }
+}
+
+#[test]
+fn a_bomb_at_the_end_is_still_driven_to() {
+    let g = grid(OPEN_ROOM);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b) = (at(2.0, 4.0), at(12.0, 4.0));
+    nav.set_hazards(vec![Hazard { at: b, radius: 0.4 }]);
+    let path = nav.get_path_for(a, b, 1.5).expect("a path");
+    assert_eq!(path.points(), &[a, b]);
+}
+
+#[test]
+fn a_way_with_a_bomb_is_dear() {
+    let g = grid(GAP_AND_WAY_ROUND);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b) = (at(6.0, 2.0), at(6.0, 6.0));
+    // Room for the gap, but a bomb sits in it: the way round.
+    nav.set_hazards(vec![Hazard { at: at(6.0, 4.0), radius: 0.4 }]);
+    let path = nav.get_path_for(a, b, 1.0).expect("a path");
+    assert!(right_most(&path) > 10.0, "{:?}", path.points());
+}
+
 /// Two rooms with an alcove each and nothing between them.
 const ALCOVES: &str = "\n***********\n*....*....*\n*....*....*\n*....*....*\n**.*****.**\n**.*****.**\n***********\n";
 
@@ -310,7 +380,39 @@ fn every_singleplayer_map_builds_and_connects_its_floor() {
     assert!(built > 20);
 }
 
+#[test]
+fn a_car_heading_for_a_bomb_steers_off_it_and_slows() {
+    use tilerider::map::nav::steer_off;
+    let bomb = [Hazard { at: Vec2::new(3.0, 0.2), radius: 0.4 }];
+    // Driving right at 8 units/s, the path straight on: pushed down, away
+    // from the bomb just above its line, and slower.
+    let stick = steer_off(Vec2::X, Vec2::ZERO, Vec2::new(8.0, 0.0), &bomb, 1.5);
+    assert!(stick.y < -0.3, "{stick:?}");
+    assert!(stick.x < 0.9, "{stick:?}");
+    // A bomb behind, or far to the side, changes nothing.
+    for at in [Vec2::new(-3.0, 0.0), Vec2::new(3.0, 4.0)] {
+        let stick = steer_off(Vec2::X, Vec2::ZERO, Vec2::new(8.0, 0.0), &[Hazard { at, radius: 0.4 }], 1.5);
+        assert_eq!(stick, Vec2::X);
+    }
+}
+
 // ---- NavPath -------------------------------------------------------------
+
+#[test]
+fn the_carrot_waits_at_a_gate_until_the_car_comes_near() {
+    let mut path = NavPath::new(vec![Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(20.0, 0.0)], false).with_gates(&[1]);
+    // A car far behind with a long reach: the carrot stops at the gate.
+    for _ in 0..10 {
+        path.update(Vec2::ZERO, 5.0, 1.0, 30.0);
+    }
+    assert_eq!(path.current_position(), Vec2::new(10.0, 0.0));
+    assert_eq!(path.gates_left(), 1);
+    // Near the gate it opens and the carrot goes on.
+    path.update(Vec2::new(9.5, 0.0), 5.0, 1.0, 30.0);
+    path.update(Vec2::new(9.5, 0.0), 5.0, 1.0, 30.0);
+    assert_eq!(path.gates_left(), 0);
+    assert!(path.current_position().x > 10.0);
+}
 
 fn square(closed: bool) -> NavPath {
     NavPath::new(vec![Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)], closed)
