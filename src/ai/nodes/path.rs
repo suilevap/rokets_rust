@@ -132,7 +132,12 @@ fn tick(bb: &mut AiBlackboard, params: MoveParams) -> Orders {
     let Some(path) = bb.path.as_mut() else {
         return Orders::default();
     };
-    Orders { move_dir: Some(follow_stick(path, pos, velocity, step, params.speed_rate)), ..Orders::default() }
+    let stick = follow_stick(path, pos, velocity, step, params.speed_rate);
+    let stick = match bb.nav.as_ref() {
+        Some(nav) => nav.steer_off_hazards(stick, pos, velocity, room_for(bb.radius)),
+        None => stick,
+    };
+    Orders { move_dir: Some(stick), ..Orders::default() }
 }
 
 /// `MoveBase.Complete`: the stick is let go, the path dropped; `Ok` if the car

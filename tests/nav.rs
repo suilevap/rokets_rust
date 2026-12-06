@@ -253,12 +253,27 @@ fn a_path_goes_round_a_bomb_in_the_way() {
     assert!(nearest_pass(&nav.get_path_for(a, b, 1.5).unwrap(), bomb) < 0.1, "straight over it with no hazards");
     nav.set_hazards(vec![Hazard { at: bomb, radius: 0.4 }]);
     let path = nav.get_path_for(a, b, 1.5).expect("a path");
+    assert_eq!(path.gates_left(), 2, "the way round is gates");
     // The car's side keeps clear of the bomb.
     assert!(nearest_pass(&path, bomb) > 0.4 + 0.75, "{:?}", path.points());
     assert_eq!(path.points()[0], a);
     assert_eq!(*path.points().last().unwrap(), b);
     for p in path.points() {
         assert!(free(&g, *p), "{p:?} is in a wall");
+    }
+}
+
+#[test]
+fn bombs_close_together_are_gone_round_as_one() {
+    let g = grid(OPEN_ROOM);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b) = (at(1.0, 4.0), at(13.0, 4.0));
+    // Two bombs a cell apart across the way, as on DeadCity.
+    let bombs = [at(6.5, 4.0), at(7.5, 4.5)];
+    nav.set_hazards(bombs.iter().map(|&at| Hazard { at, radius: 0.4 }).collect());
+    let path = nav.get_path_for(a, b, 1.5).expect("a path");
+    for bomb in bombs {
+        assert!(nearest_pass(&path, bomb) > 0.4 + 0.75, "{bomb:?}: {:?}", path.points());
     }
 }
 
@@ -365,7 +380,39 @@ fn every_singleplayer_map_builds_and_connects_its_floor() {
     assert!(built > 20);
 }
 
+#[test]
+fn a_car_heading_for_a_bomb_steers_off_it_and_slows() {
+    use tilerider::map::nav::steer_off;
+    let bomb = [Hazard { at: Vec2::new(3.0, 0.2), radius: 0.4 }];
+    // Driving right at 8 units/s, the path straight on: pushed down, away
+    // from the bomb just above its line, and slower.
+    let stick = steer_off(Vec2::X, Vec2::ZERO, Vec2::new(8.0, 0.0), &bomb, 1.5);
+    assert!(stick.y < -0.3, "{stick:?}");
+    assert!(stick.x < 0.9, "{stick:?}");
+    // A bomb behind, or far to the side, changes nothing.
+    for at in [Vec2::new(-3.0, 0.0), Vec2::new(3.0, 4.0)] {
+        let stick = steer_off(Vec2::X, Vec2::ZERO, Vec2::new(8.0, 0.0), &[Hazard { at, radius: 0.4 }], 1.5);
+        assert_eq!(stick, Vec2::X);
+    }
+}
+
 // ---- NavPath -------------------------------------------------------------
+
+#[test]
+fn the_carrot_waits_at_a_gate_until_the_car_comes_near() {
+    let mut path = NavPath::new(vec![Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(20.0, 0.0)], false).with_gates(&[1]);
+    // A car far behind with a long reach: the carrot stops at the gate.
+    for _ in 0..10 {
+        path.update(Vec2::ZERO, 5.0, 1.0, 30.0);
+    }
+    assert_eq!(path.current_position(), Vec2::new(10.0, 0.0));
+    assert_eq!(path.gates_left(), 1);
+    // Near the gate it opens and the carrot goes on.
+    path.update(Vec2::new(9.5, 0.0), 5.0, 1.0, 30.0);
+    path.update(Vec2::new(9.5, 0.0), 5.0, 1.0, 30.0);
+    assert_eq!(path.gates_left(), 0);
+    assert!(path.current_position().x > 10.0);
+}
 
 fn square(closed: bool) -> NavPath {
     NavPath::new(vec![Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)], closed)

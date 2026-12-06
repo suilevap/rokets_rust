@@ -88,6 +88,12 @@ impl Navigation {
         self.read(|graph| graph.get_path(start, end))
     }
 
+    /// A path-following stick turned off the hazards the car is heading for
+    /// ([`NavGraph::steer_off_hazards`]).
+    pub fn steer_off_hazards(&self, stick: Vec2, pos: Vec2, velocity: Vec2, room: f32) -> Vec2 {
+        self.read(|graph| graph.steer_off_hazards(stick, pos, velocity, room))
+    }
+
     /// The way for a car that needs `room` world units to pass
     /// ([`NavGraph::get_path_for`]).
     pub fn get_path_for(&self, start: Vec2, end: Vec2, room: f32) -> Option<NavPath> {
