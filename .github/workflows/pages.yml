@@ -12,12 +12,18 @@ name: Web build
 # previews: opening, every push to the branch, reopening and closing. Only
 # branches with a pull request run anything; plain pushes build only main.
 #
+# Pushes to a pull request's branch also build its preview, with the
+# branch's own copy of this workflow: since 4 December 2026 every
+# pull_request_target run has failed to start (startup_failure, no jobs),
+# while push runs of the same workflow work. Whichever starts first is
+# cancelled by the other (one concurrency group per branch).
+#
 # Adapted from suilevap/gridvail. Changes that cannot alter the game (docs,
 # tests, tools) build nothing, and
 # a pull request labelled no-preview skips its build too.
 on:
   push:
-    branches: [main]
+    branches: ['**']
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -47,6 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       dest: ${{ steps.target.outputs.dest }}
       sha: ${{ steps.target.outputs.sha }}
@@ -62,7 +69,7 @@ jobs:
         with:
           script: |
             const target = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-target.js`);
-            await target({ context, core });
+            await target({ github, context, core });
 
   build:
     needs: target

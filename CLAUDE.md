@@ -71,9 +71,12 @@ WebAssembly and publishes it to GitHub Pages from the `gh-pages` branch:
 `main` at https://suilevap.github.io/rokets_rust/ and each pull request from
 this repository at `https://suilevap.github.io/rokets_rust/pr/<number>/`
 (built from the branch's own commit, about 10 minutes per push; removed
-when the pull request closes). Previews run `main`'s copy of the workflow
-(`pull_request_target`), so changes to `.github/workflows/pages.yml` or
-`.github/scripts/` only affect previews once merged. The page's
+when the pull request closes). A push to the branch of an open pull request
+builds its preview with the branch's own copy of the workflow (the
+`pull_request_target` runs, which use `main`'s copy, have failed to start
+since December 2026), so a change to `.github/workflows/pages.yml` or
+`.github/scripts/` applies to that branch's previews at once. A preview
+is built on the first push after the pull request is opened. The page's
 bottom-right corner names the build it serves (`PR #<n> · <sha>`).
 
 When a pull request changes anything a player could notice in the browser,
