@@ -19,7 +19,7 @@ module.exports = async ({ github, context, core }) => {
     core.notice(remove ? `Remove pr/${pr}` : dest ? `Publish ${dest} from ${sha.slice(0, 7)}` : 'Nothing to publish');
   };
 
-  if (context.eventName === 'pull_request_target') {
+  if (['pull_request_target', 'pull_request'].includes(context.eventName)) {
     const pr = context.payload.pull_request;
     // Fork branches are not ours to build with a write token around.
     if (pr.head.repo?.full_name !== `${owner}/${repo}`) return set({});
