@@ -133,10 +133,7 @@ fn tick(bb: &mut AiBlackboard, params: MoveParams) -> Orders {
         return Orders::default();
     };
     let stick = follow_stick(path, pos, velocity, step, params.speed_rate);
-    let stick = match bb.nav.as_ref() {
-        Some(nav) => nav.steer_off_hazards(stick, pos, velocity, room_for(bb.radius)),
-        None => stick,
-    };
+    let stick = bb.keep_off_hazards(stick);
     Orders { move_dir: Some(stick), ..Orders::default() }
 }
 

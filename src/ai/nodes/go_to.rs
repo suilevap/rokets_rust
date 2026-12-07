@@ -241,11 +241,7 @@ impl BtAction<AiBlackboard, Orders> for GoToPoint {
             step(&mut state.going, &scene, &mut |from, to| plan_drive(nav, &blocked, from, to, room))
         };
         state.finished = out.finished;
-        let room = room_for(bb.radius);
-        let stick = out.stick.map(|stick| match bb.nav.as_ref() {
-            Some(nav) => nav.steer_off_hazards(stick, bb.pos, bb.velocity, room),
-            None => stick,
-        });
+        let stick = out.stick.map(|stick| bb.keep_off_hazards(stick));
         Orders { move_dir: stick, ..Orders::default() }
     }
 

@@ -95,6 +95,7 @@ pub mod cabin;
 pub mod control;
 pub mod death;
 pub mod drive;
+pub mod predict;
 pub mod health_bar;
 pub mod impact;
 pub mod shield;
@@ -125,7 +126,7 @@ use drive::{Body, DriveParams, DriveState, drive_step};
 pub const CAR_FRICTION: f32 = 0.0;
 
 /// `Entity.MaxAngularVelocityDefault`.
-const MAX_ANGULAR_VELOCITY: f32 = 50.0;
+pub const MAX_ANGULAR_VELOCITY: f32 = 50.0;
 /// How fast the drawn wheels follow the stick (`Hardastic(0, 12)`).
 const WHEEL_TURN_RATE: f32 = 12.0;
 
