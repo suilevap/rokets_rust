@@ -68,6 +68,12 @@ impl Door {
     pub fn is_open(&self) -> bool {
         self.open
     }
+
+    /// Whether it is held where it is (`IsStatic`, or `IsFixOnOpen` once
+    /// open): a car cannot shove it.
+    pub fn is_fixed(&self) -> bool {
+        self.fixed
+    }
 }
 
 pub struct DoorPlugin;

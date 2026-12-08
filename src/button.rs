@@ -147,9 +147,13 @@ impl Button {
         self.press.as_deref()
     }
 
-    /// Whether the player's car presses it (it lists no subscribers).
-    pub fn for_player(&self) -> bool {
-        self.subscribers.is_none()
+    /// Whether the player's car, of map id `id`, presses it: it lists no
+    /// subscribers, or lists the car.
+    pub fn pressed_by_player(&self, id: Option<i64>) -> bool {
+        match &self.subscribers {
+            None => true,
+            Some(ids) => id.is_some_and(|id| ids.contains(&id)),
+        }
     }
 }
 

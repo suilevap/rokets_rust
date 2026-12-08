@@ -22,9 +22,10 @@
 //!   alone sets off, while it is armed.
 //! - Otherwise a far gear. Nothing reachable: the planner stands.
 //! - **A door in the way** to any of these ([`GoalKey::Door`]): when the way is
-//!   shut by a door (the path's first [`Blocker`], or the first shut door
-//!   whose body the path crosses: most maps' doors make no navigation links,
-//!   and the graph goes through them as if they were floor) and a button the player
+//!   shut by a door (the path's first [`Blocker`], or the first shut, fixed
+//!   door whose body the path crosses: most maps' doors make no navigation
+//!   links, and the graph goes through them as if they were floor; a door
+//!   that is not fixed is shoved open by the car) and a button the player
 //!   presses opens it (its press action, followed through the map's named
 //!   actions and sequences, runs `OpenDoor` on it: [`doors_opened_by`]), the
 //!   goal becomes pressing that button (a `PressButton` order), ranked as the
@@ -50,8 +51,8 @@
 //!
 //! Not done (see the plan): boxes and the magnet, so a button that springs
 //! back when left (C#'s `FixBlocker` pushed one of its subscribers' boxes onto
-//! it with `CreateCarrierBehaviour`) and a button only others press are no
-//! way through; a button whose own way is shut; hiding, exploring when nothing
+//! it with `CreateCarrierBehaviour`) and a button only others press (its
+//! subscribers do not list the player's car) are no way through; a button whose own way is shut; hiding, exploring when nothing
 //! is known, goals that are kills or escorts, and the planner's own dodging.
 //! Of a door's buttons `FixBlocker` took the first that linked itself to it
 //! (`LinkComponent.LinkedEntities[0]`, from the button's own press actions
@@ -446,7 +447,7 @@ fn plan_orders(
     nav: Option<Res<Navigation>>,
     zones: Option<Res<WinZones>>,
     triggers: Option<Res<Triggers>>,
-    cars: Query<(Entity, &Position, Option<&OrderQueue>, Has<NoInput>, Option<&CarRadius>), (With<LocalPlayer>, With<PlayerBrain>)>,
+    cars: Query<(Entity, &Position, Option<&OrderQueue>, Has<NoInput>, Option<&CarRadius>, Option<&MapId>), (With<LocalPlayer>, With<PlayerBrain>)>,
     pickups: Query<(Entity, &Transform), With<Pickup>>,
     wrecked: Query<Entity, Added<Wreck>>,
     map: Option<Res<LoadedMap>>,
@@ -460,7 +461,7 @@ fn plan_orders(
         note_end(&mut planner, GoalEnd::Death);
         planner.since = f32::INFINITY;
     }
-    let Some((car, at, queue, off, radius)) = cars.iter().next() else {
+    let Some((car, at, queue, off, radius, car_id)) = cars.iter().next() else {
         return;
     };
     if planner.car != Some(car) {
@@ -493,12 +494,13 @@ fn plan_orders(
     let room = radius.map_or(0.0, |r| room_for(r.0));
     // The first shut door whose body the way crosses: most maps' doors make
     // no navigation links (`IsGenerateNavLink`), so the graph goes through
-    // them as if they were floor.
+    // them as if they were floor. A door that is not fixed is shoved open by
+    // the car and stands in no way.
     let shut_door_on = |points: &[Vec2]| -> Option<Blocker> {
         points.windows(2).find_map(|leg| {
             doors
                 .iter()
-                .filter(|(_, _, door, _)| !door.is_open())
+                .filter(|(_, _, door, _)| !door.is_open() && door.is_fixed())
                 .find(|(_, _, _, aabb)| crosses(leg[0], leg[1], aabb.min, aabb.max))
                 .map(|(e, ..)| Blocker(e.to_bits()))
         })
@@ -523,7 +525,7 @@ fn plan_orders(
         let map = map.as_deref()?;
         buttons
             .iter()
-            .filter(|(_, b, _)| b.for_player() && !b.state.releases && !b.state.pressed)
+            .filter(|(_, b, _)| b.pressed_by_player(car_id.map(|id| id.0)) && !b.state.releases && !b.state.pressed)
             .filter(|(_, b, _)| b.press_action().is_some_and(|press| doors_opened_by(&map.data, press).contains(&door)))
             .map(|(e, _, t)| (e, t.translation.truncate()))
             .min_by(|a, b| a.1.distance_squared(from).total_cmp(&b.1.distance_squared(from)))
