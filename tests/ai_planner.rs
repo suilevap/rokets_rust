@@ -27,17 +27,19 @@ use tilerider::ai::{
     Navigation, Order, OrderEnded, OrderId, OrderKind, OrderOutcome, OrderQueue, OrderSource, OrderSystems, SharedTerrain, gather_blackboards, gather_things,
     tick_mode,
 };
-use tilerider::assist::{AssistPlugin, Commanded, PlayerCommand};
+use tilerider::assist::{AssistPlugin, AssistSystems, Commanded, PlayerCommand};
 use tilerider::car::CarRadius;
 use tilerider::car::control::{AutoAimVisible, Team};
 use tilerider::content::map::MapData;
 use tilerider::controls::{LocalPlayer, PlayerIntent};
-use tilerider::explosion::Health;
-use tilerider::game::{GameState, LoadedMap};
+use tilerider::explosion::{Destroyed, Health};
+use tilerider::game::{ChangeMap, GameState, LoadedMap};
 use tilerider::map::grid::MapGrid;
 use tilerider::map::nav::NavGraph;
 use tilerider::map::terrain::Terrain;
 use tilerider::pickups::Pickup;
+use tilerider::render::particles::Particles;
+use tilerider::render::sprite::UnitQuad;
 use tilerider::settings::{ControlScheme, Settings};
 use tilerider::units::CellSize;
 
@@ -196,6 +198,14 @@ struct Walls(MapGrid);
 #[derive(Resource, Default)]
 struct Outcomes(Vec<(OrderId, OrderOutcome)>);
 
+/// A frame as the devices leave it: no hand on the stick, so what the brain
+/// held is not taken for a hand's.
+fn devices(mut cars: Query<&mut PlayerIntent>) {
+    for mut intent in &mut cars {
+        intent.move_dir = Vec2::ZERO;
+    }
+}
+
 /// The car drives as its stick says, a wall stopping it along an axis.
 fn physics(walls: Res<Walls>, mut cars: Query<(&PlayerIntent, &mut Position, &mut LinearVelocity)>) {
     for (intent, mut at, mut velocity) in &mut cars {
@@ -258,12 +268,25 @@ fn app_on(rows: &str, nav: bool) -> App {
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(DT)))
     .init_resource::<Time<Physics>>()
     .init_resource::<Variables>()
+    // What the map actions' systems read, draw with and send, once the state
+    // is `Playing`.
+    .init_resource::<Assets<StandardMaterial>>()
+    .init_resource::<Particles>()
+    .insert_resource(UnitQuad(default()))
+    .add_message::<Destroyed>()
+    .add_message::<ChangeMap>()
+    .add_message::<tilerider::explosion::Explosion>()
+    .add_message::<tilerider::explosion::Hit>()
+    .add_message::<tilerider::actions::MapEffectAmount>()
+    .add_message::<avian2d::prelude::CollisionStart>()
+    .add_message::<tilerider::sound::PlaySound>()
     .insert_resource(CurrentActions(actions))
     .insert_resource(loaded)
     .insert_resource(settings)
     .insert_resource(Outcomes::default())
     .insert_resource(SharedTerrain(Arc::new(Terrain::from_grid(&walls, 1.0))))
     .insert_resource(Planner::default())
+    .add_systems(PreUpdate, devices.before(AssistSystems))
     .add_systems(Update, (physics, collect).chain())
     .add_systems(Last, keep_outcomes)
     .add_systems(
