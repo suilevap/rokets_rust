@@ -22,7 +22,9 @@
 //!   alone sets off, while it is armed.
 //! - Otherwise a far gear. Nothing reachable: the planner stands.
 //! - **A door in the way** to any of these ([`GoalKey::Door`]): when the way is
-//!   shut by a door (the path's first [`Blocker`]) and a button the player
+//!   shut by a door (the path's first [`Blocker`], or the first shut door
+//!   whose body the path crosses: most maps' doors make no navigation links,
+//!   and the graph goes through them as if they were floor) and a button the player
 //!   presses opens it (its press action, followed through the map's named
 //!   actions and sequences, runs `OpenDoor` on it: [`doors_opened_by`]), the
 //!   goal becomes pressing that button (a `PressButton` order), ranked as the
@@ -58,7 +60,7 @@
 
 use std::collections::HashMap;
 
-use avian2d::prelude::Position;
+use avian2d::prelude::{ColliderAabb, Position};
 use bevy::prelude::*;
 
 use crate::content::actions::{ActionRef, RawAction};
@@ -194,6 +196,30 @@ pub fn winning_triggers(data: &MapData) -> Vec<i64> {
         .filter(|t| t.actions.items.iter().any(|a| reaches_end(data, a)))
         .map(|t| t.id)
         .collect()
+}
+
+/// Whether the segment from `a` to `b` crosses the box from `min` to `max`.
+pub fn crosses(a: Vec2, b: Vec2, min: Vec2, max: Vec2) -> bool {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for axis in 0..2 {
+        if d[axis].abs() < f32::EPSILON {
+            if a[axis] < min[axis] || a[axis] > max[axis] {
+                return false;
+            }
+            continue;
+        }
+        let (mut near, mut far) = ((min[axis] - a[axis]) / d[axis], (max[axis] - a[axis]) / d[axis]);
+        if near > far {
+            std::mem::swap(&mut near, &mut far);
+        }
+        t0 = t0.max(near);
+        t1 = t1.min(far);
+        if t0 > t1 {
+            return false;
+        }
+    }
+    true
 }
 
 /// How deep the search through named actions goes (a loop guard).
@@ -424,7 +450,7 @@ fn plan_orders(
     pickups: Query<(Entity, &Transform), With<Pickup>>,
     wrecked: Query<Entity, Added<Wreck>>,
     map: Option<Res<LoadedMap>>,
-    doors: Query<&MapId, With<Door>>,
+    doors: Query<(Entity, &MapId, &Door, &ColliderAabb)>,
     buttons: Query<(Entity, &Button, &Transform)>,
 ) {
     let ended: Vec<OrderEnded> = ended.read().copied().collect();
@@ -465,16 +491,35 @@ fn plan_orders(
     let from = at.0;
     let nav = nav.as_deref();
     let room = radius.map_or(0.0, |r| room_for(r.0));
+    // The first shut door whose body the way crosses: most maps' doors make
+    // no navigation links (`IsGenerateNavLink`), so the graph goes through
+    // them as if they were floor.
+    let shut_door_on = |points: &[Vec2]| -> Option<Blocker> {
+        points.windows(2).find_map(|leg| {
+            doors
+                .iter()
+                .filter(|(_, _, door, _)| !door.is_open())
+                .find(|(_, _, _, aabb)| crosses(leg[0], leg[1], aabb.min, aabb.max))
+                .map(|(e, ..)| Blocker(e.to_bits()))
+        })
+    };
     let way = |to: Vec2| -> Result<f32, Option<Blocker>> {
-        match nav {
-            Some(nav) => plan_path(Some(nav), from, to, room).map(|path| path.full_length()),
-            None => Ok(from.distance(to)),
+        let (points, length) = match nav {
+            Some(nav) => {
+                let path = plan_path(Some(nav), from, to, room)?;
+                (path.points().to_vec(), path.full_length())
+            }
+            None => (vec![from, to], from.distance(to)),
+        };
+        match shut_door_on(&points) {
+            Some(door) => Err(Some(door)),
+            None => Ok(length),
         }
     };
     // The nearest button the player can press that opens the door `blocker`
     // stands for (`CustomAi.FixBlocker`).
     let opener = |blocker: Blocker| -> Option<(Entity, Vec2)> {
-        let door = doors.get(Entity::try_from_bits(blocker.0)?).ok()?.0;
+        let door = doors.get(Entity::try_from_bits(blocker.0)?).ok()?.1.0;
         let map = map.as_deref()?;
         buttons
             .iter()
