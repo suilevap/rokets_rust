@@ -9,7 +9,7 @@
 //   remove  "true" when a closed pull request's preview should go
 const PREVIEW_OPT_OUT = 'no-preview';
 
-module.exports = async ({ context, core }) => {
+module.exports = async ({ github, context, core }) => {
   const { owner, repo } = context.repo;
   const set = ({ dest = '', sha = '', pr = '', remove = false }) => {
     core.setOutput('dest', dest);
@@ -19,7 +19,7 @@ module.exports = async ({ context, core }) => {
     core.notice(remove ? `Remove pr/${pr}` : dest ? `Publish ${dest} from ${sha.slice(0, 7)}` : 'Nothing to publish');
   };
 
-  if (context.eventName === 'pull_request_target') {
+  if (['pull_request_target', 'pull_request'].includes(context.eventName)) {
     const pr = context.payload.pull_request;
     // Fork branches are not ours to build with a write token around.
     if (pr.head.repo?.full_name !== `${owner}/${repo}`) return set({});
@@ -28,7 +28,17 @@ module.exports = async ({ context, core }) => {
     return set({ dest: `pr/${pr.number}`, sha: pr.head.sha, pr: pr.number });
   }
 
-  // A push or a manual run publishes the site root, from main only.
+  // A push or a manual run publishes the site root, from main.
   if (context.ref === 'refs/heads/main') return set({ dest: '.', sha: context.sha });
+
+  // A push to another branch of this repository, or a manual run on one,
+  // builds the preview of its open pull request, if it has one.
+  if (['push', 'workflow_dispatch'].includes(context.eventName) && context.ref.startsWith('refs/heads/') && github) {
+    const branch = context.ref.slice('refs/heads/'.length);
+    const { data } = await github.rest.pulls.list({ owner, repo, head: `${owner}:${branch}`, state: 'open' });
+    const pr = data[0];
+    if (!pr || pr.labels.some((label) => label.name === PREVIEW_OPT_OUT)) return set({});
+    return set({ dest: `pr/${pr.number}`, sha: context.sha, pr: pr.number });
+  }
   return set({});
 };

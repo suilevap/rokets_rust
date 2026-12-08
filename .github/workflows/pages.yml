@@ -12,12 +12,28 @@ name: Web build
 # previews: opening, every push to the branch, reopening and closing. Only
 # branches with a pull request run anything; plain pushes build only main.
 #
+# Since 4 December 2026 every pull_request_target run has failed to start
+# (startup_failure, no jobs), while push runs of the same workflow work. So
+# pushes to a pull request's branch build its preview too, and plain
+# pull_request events build it on opening and reopening and remove it on
+# closing; both use the branch's own copy of this workflow (and build the
+# branch's commit, not the trial merge). Runs for one branch share a
+# concurrency group, so a later one cancels an earlier duplicate.
+#
 # Adapted from suilevap/gridvail. Changes that cannot alter the game (docs,
 # tests, tools) build nothing, and
 # a pull request labelled no-preview skips its build too.
 on:
   push:
-    branches: [main]
+    branches: ['**']
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'tests/**'
+      - 'tools/**'
+      - '.claude/**'
+  pull_request:
+    types: [opened, reopened, closed]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -47,6 +63,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       dest: ${{ steps.target.outputs.dest }}
       sha: ${{ steps.target.outputs.sha }}
@@ -62,7 +79,7 @@ jobs:
         with:
           script: |
             const target = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/preview-target.js`);
-            await target({ context, core });
+            await target({ github, context, core });
 
   build:
     needs: target
@@ -168,7 +185,10 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # main's scripts: a closed pull request's merge ref may be gone.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Remove the preview from gh-pages
         env:
           PR_NUMBER: ${{ needs.target.outputs.pr }}
