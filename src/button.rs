@@ -141,6 +141,16 @@ impl Button {
     pub fn radius(&self) -> f32 {
         self.radius / BODY_SCALE
     }
+
+    /// The action reference `ActionPress` runs, if any.
+    pub fn press_action(&self) -> Option<&str> {
+        self.press.as_deref()
+    }
+
+    /// Whether the player's car presses it (it lists no subscribers).
+    pub fn for_player(&self) -> bool {
+        self.subscribers.is_none()
+    }
 }
 
 pub struct ButtonPlugin;

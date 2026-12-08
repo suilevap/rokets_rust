@@ -19,7 +19,7 @@ use flatbt_bevy::prelude::{BehaviorPlugin, BehaviorSystems};
 use tilerider::actions::{ActionsPlugin, CurrentActions, Variables};
 use tilerider::ai::order_queue::OrdersPlugin;
 use tilerider::ai::planner::{
-    Candidate, GEAR_DETOUR, GoalKey, Plan, Planner, PlannerPlugin, SWITCH_MARGIN, WinZone, WinZones, choose, plan, winning_triggers,
+    Candidate, GEAR_DETOUR, GoalKey, Plan, Planner, PlannerPlugin, SWITCH_MARGIN, WinZone, WinZones, choose, doors_opened_by, plan, winning_triggers,
 };
 use tilerider::ai::player::{PlayerBrainPlugin, cancel_on_manual};
 use tilerider::ai::trees::player_ai;
@@ -49,11 +49,11 @@ const SPEED: f32 = 6.0;
 // ---- the choice (plain numbers) ----
 
 fn gear(n: u64, at: f32, cost: f32) -> Candidate {
-    Candidate { key: GoalKey::Gear(n), at: Vec2::new(at, 0.0), cost }
+    Candidate::new(GoalKey::Gear(n), Vec2::new(at, 0.0), cost)
 }
 
 fn zone(id: i64, cost: f32) -> Candidate {
-    Candidate { key: GoalKey::Zone(id), at: Vec2::new(0.0, 100.0), cost }
+    Candidate::new(GoalKey::Zone(id), Vec2::new(0.0, 100.0), cost)
 }
 
 fn fails(list: &[(GoalKey, u8)]) -> HashMap<GoalKey, u8> {
@@ -112,6 +112,37 @@ fn a_goal_in_hand_is_kept_unless_a_much_nearer_one_shows_up_or_it_is_gone() {
     assert_eq!(plan(Some(finish.key), &[finish, near_gear], &none, 3), Plan::Go(near_gear));
 }
 
+/// The door `n` in the way to `behind`, its button `cost` away.
+fn door(n: u64, behind: GoalKey, cost: f32) -> Candidate {
+    Candidate { key: GoalKey::Door(n), at: Vec2::new(5.0, 5.0), cost, unlocks: Some(behind), button: Some(Entity::from_bits(1 << 32 | n)) }
+}
+
+#[test]
+fn a_door_in_the_way_to_a_gear_ranks_as_that_gear() {
+    // The door to a near gear goes before the finish, as the gear would.
+    let cands = [zone(1, 5.0), door(9, GoalKey::Gear(1), 20.0)];
+    assert_eq!(choose(&cands, &HashMap::new(), 3).unwrap().key, GoalKey::Door(9));
+    // The door to the finish is a finish: a near gear goes first.
+    let cands = [door(9, GoalKey::Zone(1), 5.0), gear(2, 11.0, 20.0)];
+    assert_eq!(choose(&cands, &HashMap::new(), 3).unwrap().key, GoalKey::Gear(2));
+    assert_eq!(choose(&cands[..1], &HashMap::new(), 3).unwrap().key, GoalKey::Door(9));
+}
+
+#[test]
+fn a_door_is_given_up_when_it_or_the_goal_behind_it_failed_too_often() {
+    let cands = [door(9, GoalKey::Gear(1), 5.0), gear(2, 11.0, 20.0)];
+    assert_eq!(choose(&cands, &fails(&[(GoalKey::Door(9), 3)]), 3).unwrap().key, GoalKey::Gear(2));
+    assert_eq!(choose(&cands, &fails(&[(GoalKey::Gear(1), 3)]), 3).unwrap().key, GoalKey::Gear(2));
+    assert_eq!(choose(&cands, &fails(&[(GoalKey::Door(9), 2)]), 3).unwrap().key, GoalKey::Door(9));
+}
+
+#[test]
+fn once_the_door_is_open_the_goal_behind_it_takes_its_place() {
+    // Open: no door candidate, the gear's own way.
+    let held = door(9, GoalKey::Gear(1), 20.0);
+    assert_eq!(plan(Some(held.key), &[gear(1, 10.0, 25.0)], &HashMap::new(), 3), Plan::Go(gear(1, 10.0, 25.0)));
+}
+
 // ---- the finish in the map's actions ----
 
 fn map_with(triggers: &str, actions: &str) -> MapData {
@@ -153,6 +184,22 @@ fn a_trigger_that_runs_next_map_is_a_finish_directly_by_name_and_through_a_seque
         <Actions><Item>Loop</Item></Actions></Item>"#;
     let data = map_with(&triggers, actions);
     assert_eq!(winning_triggers(&data), [1, 3, 4, 5]);
+}
+
+#[test]
+fn the_doors_a_press_opens_are_found_directly_and_through_names_and_sequences() {
+    let actions = r#"
+      <Item Type="GameLibrary.OpenCloseDoor"><Name>OpenGate</Name><RunOnMapStart>false</RunOnMapStart><ItemId>3002</ItemId><Open>true</Open></Item>
+      <Item Type="GameLibrary.OpenCloseDoor"><Name>ShutGate</Name><RunOnMapStart>false</RunOnMapStart><ItemId>3003</ItemId><Open>false</Open></Item>
+      <Item Type="GameLibrary.ActionSequence"><Name>Both</Name><RunOnMapStart>false</RunOnMapStart>
+        <Actions><Item>OpenGate</Item><Item>OpenDoor(3004)</Item><Item>ShutGate</Item></Actions></Item>"#;
+    let data = map_with("", actions);
+    assert_eq!(doors_opened_by(&data, "OpenDoor(3001)"), [3001]);
+    assert_eq!(doors_opened_by(&data, "OpenGate"), [3002]);
+    assert!(doors_opened_by(&data, "ShutGate").is_empty(), "closing opens nothing");
+    assert!(doors_opened_by(&data, "CloseDoor(3001)").is_empty());
+    assert_eq!(doors_opened_by(&data, "Both"), [3002, 3004]);
+    assert_eq!(doors_opened_by(&data, "Seq(OpenGate Both, 1)"), [3002, 3004]);
 }
 
 #[test]
