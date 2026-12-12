@@ -45,6 +45,12 @@
 //! ([`NavGraph::avoid_hazards`], [`NavPath::with_gates`]). C#'s cars drove over bombs unless a map's
 //! `ChangeAreaWeight` kept them off.
 //!
+//! And: floor that the map's picture leaves out of navigation (its alpha
+//! is 0, as `BuildFromDistanceField`'s predicate has it) is in no area, and
+//! C# found no way from or to a point there. The search now takes the
+//! nearest area over floor within [`NEAR_AREA_CELLS`] cells
+//! ([`NavGraph::get_nearest`]): Middleware's player starts in such a bay.
+//!
 //! And: boost pads ([`Push`], [`NavGraph::set_pushes`]) throw a car along
 //! their facing at 30 units a second, faster than it drives, so it cannot
 //! cross one the other way. A leg that crosses a pad against its facing is
@@ -197,6 +203,8 @@ struct AreaMap {
     columns: usize,
     rows: usize,
     data: Vec<AreaId>,
+    /// Which cells are floor (the distance field's sign), areas or not.
+    floor: Vec<bool>,
 }
 
 impl AreaMap {
@@ -206,17 +214,63 @@ impl AreaMap {
         let height = (height_cells as f32 * cell) as i32 as f32;
         let columns = (width / cell) as usize + 1;
         let rows = (height / cell) as usize + 1;
-        AreaMap { width, height, cell, columns, rows, data: vec![0; columns * rows] }
+        AreaMap { width, height, cell, columns, rows, data: vec![0; columns * rows], floor: vec![false; columns * rows] }
+    }
+
+    /// The cell a world point (y up) is in, if on the map.
+    fn cell_of(&self, pos: Vec2) -> Option<(usize, usize)> {
+        let (x, y) = (pos.x, -pos.y);
+        if x < 0.0 || y < 0.0 || x >= self.width || y >= self.height {
+            return None;
+        }
+        Some(((x / self.cell) as usize, (y / self.cell) as usize))
+    }
+
+    /// The area of `pos`, or, for floor in no area (a cell the map's picture
+    /// leaves out of navigation), the area of the nearest cell that has one,
+    /// reached over floor within [`NEAR_AREA_CELLS`] steps. New in the port.
+    fn near(&self, pos: Vec2) -> AreaId {
+        let id = self.at(pos);
+        if id != 0 {
+            return id;
+        }
+        let Some((x, y)) = self.cell_of(pos) else {
+            return 0;
+        };
+        let index = |x: usize, y: usize| y * self.columns + x;
+        if !self.floor.get(index(x, y)).copied().unwrap_or(false) {
+            return 0;
+        }
+        let mut seen = vec![(x, y)];
+        let mut ring = vec![(x, y)];
+        for _ in 0..NEAR_AREA_CELLS {
+            let mut next = Vec::new();
+            for (cx, cy) in ring {
+                for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                    let (nx, ny) = (cx as i64 + dx, cy as i64 + dy);
+                    if nx < 0 || ny < 0 || nx as usize >= self.columns || ny as usize >= self.rows {
+                        continue;
+                    }
+                    let (nx, ny) = (nx as usize, ny as usize);
+                    if seen.contains(&(nx, ny)) || !self.floor[index(nx, ny)] {
+                        continue;
+                    }
+                    let id = self.data[index(nx, ny)];
+                    if id != 0 {
+                        return id;
+                    }
+                    seen.push((nx, ny));
+                    next.push((nx, ny));
+                }
+            }
+            ring = next;
+        }
+        0
     }
 
     /// `GetItem(Vector2)`, for a world point (y up): the map's rows go down.
     fn at(&self, pos: Vec2) -> AreaId {
-        let (x, y) = (pos.x, -pos.y);
-        if x < 0.0 || y < 0.0 || x >= self.width || y >= self.height {
-            return 0;
-        }
-        let (i, j) = ((x / self.cell) as usize, (y / self.cell) as usize);
-        self.data.get(j * self.columns + i).copied().unwrap_or(0)
+        self.cell_of(pos).and_then(|(i, j)| self.data.get(j * self.columns + i).copied()).unwrap_or(0)
     }
 
     /// `FillRect`, in cells.
@@ -309,6 +363,10 @@ impl Hazard {
     }
 }
 
+/// How many cells over floor a point in no area looks for one
+/// ([`NavGraph::get_nearest`]).
+pub const NEAR_AREA_CELLS: usize = 4;
+
 /// `CenterNodeThresholdDistanceRate`.
 const CENTER_NODE_THRESHOLD_DISTANCE_RATE: f32 = 1.1;
 /// How many times a link into an opening too narrow for the car counts
@@ -367,6 +425,12 @@ impl NavGraph {
             hazards: Vec::new(),
             pushes: Vec::new(),
         };
+        for (i, &d) in distance.iter().enumerate().take(width * height) {
+            let (x, y) = (i % width, i / width);
+            if d >= 0.0 && x < graph.area_map.columns && y < graph.area_map.rows {
+                graph.area_map.floor[y * graph.area_map.columns + x] = true;
+            }
+        }
         let rects = extract_all_rectangles(width, height, distance, |x, y, d| d >= 0.0 && usable(x, y));
 
         // From here the work is in half cells, which is `scale /= 2`.
@@ -584,15 +648,22 @@ impl NavGraph {
         self.area_map.at(pos)
     }
 
+    /// The area of `pos` for a search from or to it: its own, or for floor
+    /// the map's picture leaves out of navigation, the nearest one
+    /// ([`AreaMap::near`]).
+    fn search_area(&self, pos: Vec2) -> AreaId {
+        self.area_map.near(pos)
+    }
+
     /// `IsLinkPossible(pos1, pos2)`: both in the same area.
     fn same_area(&self, a: Vec2, b: Vec2) -> bool {
-        let (id1, id2) = (self.area_at(a), self.area_at(b));
+        let (id1, id2) = (self.search_area(a), self.search_area(b));
         id1 == id2 && id1 != 0
     }
 
     /// `IsLinkPossible(pos, node)`: the node is in the area `pos` is in.
     fn in_area_of(&self, pos: Vec2, node: &NavNode) -> bool {
-        let id = self.area_at(pos);
+        let id = self.search_area(pos);
         id != 0 && node.areas.contains(&id)
     }
 
@@ -602,9 +673,12 @@ impl NavGraph {
     }
 
     /// `GetNearest`: the nodes of the area the point is in; `None` outside
-    /// every area.
+    /// every area. A point on floor that the map's picture leaves out of
+    /// navigation takes the nearest area over floor ([`NEAR_AREA_CELLS`]).
+    /// C# had `None` there, so a car never found a way from such a cell: the
+    /// player's start bay on Middleware is one.
     pub fn get_nearest(&self, pos: Vec2) -> Option<&[NodeId]> {
-        let id = self.area_at(pos);
+        let id = self.search_area(pos);
         if id > 0 {
             let list = self.areas[id].as_ref()?.list;
             Some(&self.lists[list])
