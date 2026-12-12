@@ -658,11 +658,6 @@ impl NavGraph {
         &self.nodes
     }
 
-    /// The area at a world point, or 0 (`_areasId.GetItem`).
-    fn area_at(&self, pos: Vec2) -> AreaId {
-        self.area_map.at(pos)
-    }
-
     /// The area of `pos` for a search from or to it: its own, or for floor
     /// the map's picture leaves out of navigation, the nearest one
     /// ([`AreaMap::near`]).
