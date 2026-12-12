@@ -62,6 +62,20 @@ pub struct Door {
     closed_cost: f32,
 }
 
+impl Door {
+    /// Whether it has been opened (and not closed again) by the map's
+    /// actions.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Whether it is held where it is (`IsStatic`, or `IsFixOnOpen` once
+    /// open): a car cannot shove it.
+    pub fn is_fixed(&self) -> bool {
+        self.fixed
+    }
+}
+
 pub struct DoorPlugin;
 
 impl Plugin for DoorPlugin {
