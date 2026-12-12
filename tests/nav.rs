@@ -636,3 +636,21 @@ fn a_point_on_floor_left_out_of_navigation_takes_the_nearest_area() {
     // A wall is no floor: no area from inside one.
     assert!(nav.get_nearest(at(0.0, 1.0)).is_none());
 }
+
+#[test]
+fn a_leg_over_a_pad_the_wrong_way_goes_round_it_within_one_area() {
+    let g = grid(OPEN_ROOM);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (west, east) = (at(2.0, 4.0), at(12.0, 4.0));
+    let p = pad(7.0, 4.0, Vec2::NEG_X);
+    nav.set_pushes(vec![p]);
+    let path = nav.get_path_for(west, east, 1.0).expect("a path");
+    assert!(path.gates_left() >= 2, "a way round: {:?}", path.points());
+    assert!(nearest_pass(&path, p.center()) >= p.clearance(1.0) * 0.99, "{:?}", path.points());
+    for q in path.points() {
+        assert!(free(&g, *q), "{q:?} is in a wall");
+    }
+    // Going west the pad throws the car its own way: straight over it.
+    let back = nav.get_path_for(east, west, 1.0).unwrap();
+    assert_eq!(back.points(), [east, west]);
+}

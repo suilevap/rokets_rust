@@ -55,7 +55,11 @@
 //! their facing at 30 units a second, faster than it drives, so it cannot
 //! cross one the other way. A leg that crosses a pad against its facing is
 //! [`AGAINST_PUSH_WEIGHT`] times dear; along it or across it, as dear as
-//! ever. C#'s cars drove into pads the wrong way and were thrown back.
+//! ever. A leg of the path found that still crosses one the wrong way goes
+//! round it as round a bomb ([`NavGraph::avoid_hazards`]), its clearance the
+//! pad's half-diagonal and half the car's room: the way between staggered
+//! pads, which one area's straight leg would not find. C#'s cars drove into
+//! pads the wrong way and were thrown back.
 //!
 //! # The search
 //!
@@ -317,6 +321,17 @@ pub struct Push {
 impl Push {
     /// Whether a car that needs `room` going from `a` to `b` crosses it the
     /// other way: it touches the box and goes more against `dir` than across.
+    /// Its middle.
+    pub fn center(&self) -> Vec2 {
+        (self.min + self.max) * 0.5
+    }
+
+    /// How near the middle of a car that needs `room` may come to its
+    /// middle without touching it (its half-diagonal and half the room).
+    pub fn clearance(&self, room: f32) -> f32 {
+        (self.max - self.min).length() * 0.5 + room * 0.5
+    }
+
     pub fn against(&self, a: Vec2, b: Vec2, room: f32) -> bool {
         let grow = Vec2::splat(room * 0.5);
         (b - a).normalize_or_zero().dot(self.dir) < -AGAINST_PUSH_COS && segment_crosses_box(a, b, self.min - grow, self.max + grow)
@@ -891,7 +906,7 @@ impl NavGraph {
     /// Returns the points and the indices of the ones added, which the path
     /// makes gates ([`NavPath::with_gates`]).
     pub fn avoid_hazards(&self, points: Vec<Vec2>, room: f32) -> (Vec<Vec2>, Vec<usize>) {
-        if self.hazards.is_empty() || points.len() < 2 {
+        if (self.hazards.is_empty() && self.pushes.is_empty()) || points.len() < 2 {
             return (points, Vec::new());
         }
         let mut out = vec![points[0]];
@@ -910,25 +925,30 @@ impl NavGraph {
             return;
         }
         let along = (b - a).normalize_or_zero();
-        // The first hazard along the leg it passes too near.
-        let hit = self
+        // What the leg must keep clear of, as a middle and a clearance: the
+        // hazards, and the pads it crosses the wrong way.
+        let obstacles = self
             .hazards
             .iter()
-            .filter(|h| {
-                let clear = NavGraph::clearance(h, room);
-                distance_to_segment(h.at, a, b) < clear && h.at.distance(a) >= clear && h.at.distance(b) >= clear
-            })
-            .min_by(|x, y| (x.at - a).dot(along).total_cmp(&(y.at - a).dot(along)));
-        let Some(h) = hit else {
+            .map(|h| (h.at, NavGraph::clearance(h, room)))
+            .chain(self.pushes.iter().filter(|p| p.against(a, b, room)).map(|p| (p.center(), p.clearance(room))));
+        // The first one along the leg it passes too near.
+        let hit = obstacles
+            .filter(|&(at, clear)| distance_to_segment(at, a, b) < clear && at.distance(a) >= clear && at.distance(b) >= clear)
+            .min_by(|x, y| (x.0 - a).dot(along).total_cmp(&(y.0 - a).dot(along)));
+        let Some((at, clear)) = hit else {
             return;
         };
-        let clear = NavGraph::clearance(h, room);
-        let closest = closest_on_segment(h.at, a, b);
-        let side = (closest - h.at).try_normalize().unwrap_or(along.perp());
-        let safe = |p: Vec2| self.area_at(p) != 0 && self.hazards.iter().all(|o| o.at.distance(p) >= NavGraph::clearance(o, room));
+        let closest = closest_on_segment(at, a, b);
+        let side = (closest - at).try_normalize().unwrap_or(along.perp());
+        let safe = |p: Vec2| {
+            self.area_map.near(p) != 0
+                && self.hazards.iter().all(|o| o.at.distance(p) >= NavGraph::clearance(o, room))
+                && self.pushes.iter().all(|o| o.center().distance(p) >= o.clearance(room))
+        };
         let way = AVOID_REACH
             .iter()
-            .flat_map(|&k| [side, -side].map(|s| [h.at + (s - along) * clear * k, h.at + (s + along) * clear * k]))
+            .flat_map(|&k| [side, -side].map(|s| [at + (s - along) * clear * k, at + (s + along) * clear * k]))
             .find(|ps| ps.iter().all(|&p| safe(p)));
         let Some([w1, w2]) = way else {
             return;
