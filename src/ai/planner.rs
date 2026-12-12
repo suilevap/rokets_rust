@@ -77,7 +77,7 @@ use crate::game::{GameState, LoadedMap, MapId};
 use crate::game_mode::Wreck;
 use crate::button::Button;
 use crate::door::Door;
-use crate::map::nav::Blocker;
+use crate::map::nav::{Blocker, segment_crosses_box};
 use crate::pickups::Pickup;
 use crate::triggers::Triggers;
 
@@ -197,30 +197,6 @@ pub fn winning_triggers(data: &MapData) -> Vec<i64> {
         .filter(|t| t.actions.items.iter().any(|a| reaches_end(data, a)))
         .map(|t| t.id)
         .collect()
-}
-
-/// Whether the segment from `a` to `b` crosses the box from `min` to `max`.
-pub fn crosses(a: Vec2, b: Vec2, min: Vec2, max: Vec2) -> bool {
-    let d = b - a;
-    let (mut t0, mut t1) = (0.0f32, 1.0f32);
-    for axis in 0..2 {
-        if d[axis].abs() < f32::EPSILON {
-            if a[axis] < min[axis] || a[axis] > max[axis] {
-                return false;
-            }
-            continue;
-        }
-        let (mut near, mut far) = ((min[axis] - a[axis]) / d[axis], (max[axis] - a[axis]) / d[axis]);
-        if near > far {
-            std::mem::swap(&mut near, &mut far);
-        }
-        t0 = t0.max(near);
-        t1 = t1.min(far);
-        if t0 > t1 {
-            return false;
-        }
-    }
-    true
 }
 
 /// How deep the search through named actions goes (a loop guard).
@@ -501,7 +477,7 @@ fn plan_orders(
             doors
                 .iter()
                 .filter(|(_, _, door, _)| !door.is_open() && door.is_fixed())
-                .find(|(_, _, _, aabb)| crosses(leg[0], leg[1], aabb.min, aabb.max))
+                .find(|(_, _, _, aabb)| segment_crosses_box(leg[0], leg[1], aabb.min, aabb.max))
                 .map(|(e, ..)| Blocker(e.to_bits()))
         })
     };

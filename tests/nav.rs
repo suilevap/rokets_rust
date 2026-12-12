@@ -7,7 +7,7 @@ use bevy::math::Vec2;
 use tilerider::content::map::MapData;
 use tilerider::map::grid::MapGrid;
 use tilerider::map::nav::rects::{IRect, extract_all_rectangles};
-use tilerider::map::nav::{Blocker, Hazard, NavGraph, NavPath, Orientation};
+use tilerider::map::nav::{Blocker, Hazard, NavGraph, NavPath, Orientation, Push, segment_crosses_box};
 
 fn grid(rows: &str) -> MapGrid {
     let xml = format!(
@@ -545,4 +545,67 @@ fn smoothing_pulls_inner_points_to_the_curve() {
     assert_eq!(corner.len(), 3);
     assert!(corner[1].x < 2.0 && corner[1].y.abs() < 1.0, "{:?}", corner[1]);
     assert_eq!(NavPath::smooth(&[Vec2::ZERO, Vec2::ONE]).len(), 2);
+}
+
+#[test]
+fn a_segment_crosses_a_box_it_passes_through_and_not_one_beside_it() {
+    let (min, max) = (Vec2::new(4.0, -1.0), Vec2::new(5.0, 1.0));
+    assert!(segment_crosses_box(Vec2::ZERO, Vec2::new(10.0, 0.0), min, max), "straight through");
+    assert!(segment_crosses_box(Vec2::new(0.0, -3.0), Vec2::new(10.0, 3.0), min, max), "slanting through");
+    assert!(segment_crosses_box(Vec2::new(4.5, 0.0), Vec2::new(4.5, 0.5), min, max), "inside");
+    assert!(!segment_crosses_box(Vec2::ZERO, Vec2::new(3.0, 0.0), min, max), "stops short");
+    assert!(!segment_crosses_box(Vec2::new(0.0, 2.0), Vec2::new(10.0, 2.0), min, max), "passes beside");
+    assert!(!segment_crosses_box(Vec2::new(0.0, -5.0), Vec2::new(10.0, -0.5), min, max), "passes below it at a slant");
+}
+
+/// A ring: a short way along the top (y 1) and a long one round the bottom
+/// (y 6) between the left and right sides.
+const RING: &str = "\n***********\n*.........*\n*.*******.*\n*.*******.*\n*.*******.*\n*.*******.*\n*.........*\n***********\n";
+
+/// A boost pad on the cell at `x, y` throwing along `dir`.
+fn pad(x: f32, y: f32, dir: Vec2) -> Push {
+    let c = at(x, y);
+    Push { min: c - Vec2::splat(0.5), max: c + Vec2::splat(0.5), dir }
+}
+
+fn over_the_top(path: &NavPath) -> bool {
+    path.points().iter().any(|p| p.y > -2.0)
+}
+
+#[test]
+fn a_way_against_a_boost_pad_is_left_for_the_way_round() {
+    let g = grid(RING);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (left, right) = (at(1.0, 2.0), at(9.0, 2.0));
+    assert!(over_the_top(&nav.get_path_for(left, right, 1.0).unwrap()), "the short way with no pad");
+    // A pad on the top throwing to the left: going right over it is against.
+    nav.set_pushes(vec![pad(5.0, 1.0, Vec2::NEG_X)]);
+    let round = nav.get_path_for(left, right, 1.0).expect("a path");
+    assert!(!over_the_top(&round), "round the bottom: {:?}", round.points());
+    // Going left it throws the car the way it goes: the short way.
+    assert!(over_the_top(&nav.get_path_for(right, left, 1.0).unwrap()));
+    // A pad across the way (throwing up or down) is no reason to go round.
+    nav.set_pushes(vec![pad(5.0, 1.0, Vec2::Y)]);
+    assert!(over_the_top(&nav.get_path_for(left, right, 1.0).unwrap()));
+}
+
+#[test]
+fn a_way_against_a_boost_pad_is_still_taken_when_it_is_the_only_way() {
+    let g = grid(TWO_ROOMS);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b) = (at(2.0, 1.0), at(8.0, 1.0));
+    let free_way = nav.get_path_for(a, b, 1.0).unwrap();
+    nav.set_pushes(vec![pad(5.0, 3.0, Vec2::NEG_X)]);
+    assert_eq!(nav.get_path_for(a, b, 1.0).unwrap().points(), free_way.points());
+}
+
+#[test]
+fn a_push_is_against_a_leg_that_crosses_it_the_other_way() {
+    let p = pad(5.0, 1.0, Vec2::NEG_X);
+    let (west, east) = (at(2.0, 1.0), at(8.0, 1.0));
+    assert!(p.against(west, east, 1.0));
+    assert!(!p.against(east, west, 1.0), "along it");
+    assert!(!p.against(at(5.0, -2.0), at(5.0, 4.0), 1.0), "across it");
+    assert!(!p.against(at(2.0, 4.0), at(8.0, 4.0), 1.0), "beside it");
+    assert!(p.against(at(2.0, 2.0), at(8.0, 2.0), 1.5), "a car's side touches it from the next row");
 }

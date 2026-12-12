@@ -19,7 +19,7 @@ use flatbt_bevy::prelude::{BehaviorPlugin, BehaviorSystems};
 use tilerider::actions::{ActionsPlugin, CurrentActions, Variables};
 use tilerider::ai::order_queue::OrdersPlugin;
 use tilerider::ai::planner::{
-    Candidate, GEAR_DETOUR, GoalKey, Plan, Planner, PlannerPlugin, SWITCH_MARGIN, WinZone, WinZones, choose, crosses, doors_opened_by, plan, winning_triggers,
+    Candidate, GEAR_DETOUR, GoalKey, Plan, Planner, PlannerPlugin, SWITCH_MARGIN, WinZone, WinZones, choose, doors_opened_by, plan, winning_triggers,
 };
 use tilerider::ai::player::{PlayerBrainPlugin, cancel_on_manual};
 use tilerider::ai::trees::player_ai;
@@ -141,17 +141,6 @@ fn once_the_door_is_open_the_goal_behind_it_takes_its_place() {
     // Open: no door candidate, the gear's own way.
     let held = door(9, GoalKey::Gear(1), 20.0);
     assert_eq!(plan(Some(held.key), &[gear(1, 10.0, 25.0)], &HashMap::new(), 3), Plan::Go(gear(1, 10.0, 25.0)));
-}
-
-#[test]
-fn a_segment_crosses_a_box_it_passes_through_and_not_one_beside_it() {
-    let (min, max) = (Vec2::new(4.0, -1.0), Vec2::new(5.0, 1.0));
-    assert!(crosses(Vec2::ZERO, Vec2::new(10.0, 0.0), min, max), "straight through");
-    assert!(crosses(Vec2::new(0.0, -3.0), Vec2::new(10.0, 3.0), min, max), "slanting through");
-    assert!(crosses(Vec2::new(4.5, 0.0), Vec2::new(4.5, 0.5), min, max), "inside");
-    assert!(!crosses(Vec2::ZERO, Vec2::new(3.0, 0.0), min, max), "stops short");
-    assert!(!crosses(Vec2::new(0.0, 2.0), Vec2::new(10.0, 2.0), min, max), "passes beside");
-    assert!(!crosses(Vec2::new(0.0, -5.0), Vec2::new(10.0, -0.5), min, max), "passes below it at a slant");
 }
 
 // ---- the finish in the map's actions ----
