@@ -260,7 +260,9 @@ fn draw(
 fn build(q: Quads) -> Mesh {
     let n = q.positions.len() as u32 / 4;
     let indices = (0..n).flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i * 4 + k)).collect();
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+    // A batch can disappear and return. Keep its data available for
+    // re-extraction when WebGL reallocates the shared mesh buffer.
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, q.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, q.uvs)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, q.colors)

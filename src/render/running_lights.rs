@@ -48,9 +48,11 @@ fn spawn(
     ));
 }
 
+type LightFilter = (With<RunningLights>, Without<LocalPlayer>);
+
 fn follow(
     cars: Query<(&Transform, &CastsShadow, &Visibility), With<LocalPlayer>>,
-    mut lights: Query<(&mut Transform, &mut Visibility), (With<RunningLights>, Without<LocalPlayer>)>,
+    mut lights: Query<(&mut Transform, &mut Visibility), LightFilter>,
 ) {
     let Ok((mut pose, mut visibility)) = lights.single_mut() else {
         return;

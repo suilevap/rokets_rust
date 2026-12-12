@@ -338,7 +338,7 @@ fn spawn_menu(
                 },
                 BackgroundColor(TAB_IDLE),
                 BorderColor::all(TRIM),
-                children![(Text::new(tab.title()), text_font(&font, 19.0), TextColor(Color::WHITE))],
+                children![(Text::new(tab.title()), text_font(&font, 17.0), TextColor(Color::WHITE))],
             ))
             .id();
         commands.entity(tabs).add_child(button);
@@ -378,8 +378,8 @@ fn spawn_menu(
                         BackgroundColor(ROW_IDLE),
                         BorderColor::all(TRIM),
                         children![
-                            (OptionLabel { row, hint: false }, Text::new(row.name()), text_font(&font, 23.0), TextColor(Color::WHITE)),
-                            (OptionLabel { row, hint: true }, Text::new(row.hint()), text_font(&font, 15.0), TextColor(DIM)),
+                            (OptionLabel { row, hint: false }, Text::new(row.name()), text_font(&font, 20.0), TextColor(Color::WHITE)),
+                            (OptionLabel { row, hint: true }, Text::new(row.hint()), text_font(&font, 13.0), TextColor(DIM)),
                         ],
                     ))
                     .id();
@@ -397,7 +397,7 @@ fn spawn_menu(
                         flex_direction: FlexDirection::Column,
                         justify_content: JustifyContent::Center,
                         border: UiRect::left(Val::Px(3.0)),
-                        padding: UiRect { left: Val::Px(58.0), right: Val::Px(10.0), ..default() },
+                        padding: UiRect { left: Val::Px(48.0), right: Val::Px(10.0), ..default() },
                         ..default()
                     },
                     BackgroundColor(ROW_IDLE),
@@ -416,13 +416,13 @@ fn spawn_menu(
                         (
                             RowLabel { map: map.clone(), file: false },
                             Text::new(map.clone()),
-                            text_font(&font, 23.0),
+                            text_font(&font, 20.0),
                             TextColor(Color::WHITE),
                         ),
                         (
                             RowLabel { map: map.clone(), file: true },
                             Text::new(""),
-                            text_font(&font, 15.0),
+                            text_font(&font, 13.0),
                             TextColor(DIM),
                         ),
                     ],
@@ -443,8 +443,8 @@ fn spawn_menu(
     commands.entity(column).add_child(footer);
     let hint = commands
         .spawn((
-            Text::new("Arrows to select    Enter to confirm    Esc to return"),
-            text_font(&font, 15.0),
+            Text::new("Tap or press Enter"),
+            text_font(&font, 13.0),
             TextColor(DIM),
         ))
         .id();
@@ -459,7 +459,7 @@ fn spawn_menu(
                 ..default()
             },
             BackgroundColor(TAB_IDLE),
-            children![(Text::new("Back"), text_font(&font, 23.0), TextColor(Color::WHITE))],
+            children![(Text::new("Back"), text_font(&font, 20.0), TextColor(Color::WHITE))],
         ))
         .id();
     commands.entity(footer).add_children(&[hint, back]);
