@@ -18,5 +18,5 @@ pub mod graph;
 pub mod path;
 pub mod rects;
 
-pub use graph::{steer_off, Blocker, Hazard, LinkRef, NavGraph, NavLink, NavNode, NodeId, Orientation};
+pub use graph::{segment_crosses_box, steer_off, Blocker, Hazard, LinkRef, NavGraph, NavLink, NavNode, NodeId, Orientation, Push};
 pub use path::NavPath;

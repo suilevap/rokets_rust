@@ -16,6 +16,10 @@
 //! - The map's bombs (an [`Explosive`] set off by a touch) are the graph's
 //!   [`Hazard`]s, kept up to date as they appear and go off
 //!   ([`NavGraph::set_hazards`]): paths go round them. New in the port.
+//! - The map's boost pads ([`Booster`]) are its [`Push`]es
+//!   ([`NavGraph::set_pushes`]): a way across one against the way it throws
+//!   is dear. New in the port; it is every car's search, the player's
+//!   planner and the enemies' alike.
 //! - `ChangeAreaWeight(area, weight)` (`ActionRunner.ChangeAreaWeightRun`,
 //!   `MapManager.SetAreaWeight`): every node in the rectangle (map cells, y
 //!   down; its edges count) takes the weight, which multiplies the length of
@@ -52,10 +56,11 @@ use crate::map::grid::MapGrid;
 use crate::map::nav::Orientation;
 use crate::render::layers::Layer;
 use crate::render::lines::{LineMaterial, LineMeshBuilder};
-use crate::map::nav::{Hazard, NavGraph, NavPath};
+use crate::map::nav::{Hazard, NavGraph, NavPath, Push};
 use crate::assist::thing_radius;
 use crate::explosion::{Explosive, Trigger};
-use avian2d::prelude::Collider;
+use avian2d::prelude::{Collider, ColliderAabb};
+use crate::boost::Booster;
 use crate::units::CellSize;
 
 /// The map's [`NavGraph`], shared.
@@ -124,7 +129,7 @@ impl Plugin for NavigationPlugin {
         app.add_map_action::<SetPath, _>(set_path)
             .add_map_action::<ChangeAreaWeight, _>(change_area_weight)
             .add_systems(OnEnter(GameState::Playing), draw_graph.run_if(resource_exists::<NavDebug>))
-            .add_systems(Update, track_hazards.run_if(in_state(GameState::Playing)));
+            .add_systems(Update, (track_hazards, track_pushes).run_if(in_state(GameState::Playing)));
     }
 }
 
@@ -150,6 +155,30 @@ fn track_hazards(
         .collect();
     debug!("navigation: {} hazards", hazards.len());
     navigation.write(|g| g.set_hazards(hazards));
+}
+
+/// Keeps the graph's [`Push`]es to the map's boost pads ([`Booster`]): their
+/// boxes once the physics has placed them, and the way they throw. New in
+/// the port.
+fn track_pushes(
+    navigation: Option<Res<Navigation>>,
+    moved: Query<(), (With<Booster>, Changed<ColliderAabb>)>,
+    mut removed: RemovedComponents<Booster>,
+    pads: Query<(&Transform, &ColliderAabb), With<Booster>>,
+) {
+    let Some(navigation) = navigation else {
+        return;
+    };
+    let gone = removed.read().count() > 0;
+    if !navigation.is_changed() && moved.is_empty() && !gone {
+        return;
+    }
+    let pushes: Vec<Push> = pads
+        .iter()
+        .map(|(t, aabb)| Push { min: aabb.min, max: aabb.max, dir: (t.rotation * Vec3::X).truncate().normalize_or_zero() })
+        .collect();
+    debug!("navigation: {} boost pads", pushes.len());
+    navigation.write(|g| g.set_pushes(pushes));
 }
 
 /// `NavGraph.Draw`: the links, and the nodes a path crosses straight.

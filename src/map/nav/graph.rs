@@ -45,6 +45,12 @@
 //! ([`NavGraph::avoid_hazards`], [`NavPath::with_gates`]). C#'s cars drove over bombs unless a map's
 //! `ChangeAreaWeight` kept them off.
 //!
+//! And: boost pads ([`Push`], [`NavGraph::set_pushes`]) throw a car along
+//! their facing at 30 units a second, faster than it drives, so it cannot
+//! cross one the other way. A leg that crosses a pad against its facing is
+//! [`AGAINST_PUSH_WEIGHT`] times dear; along it or across it, as dear as
+//! ever. C#'s cars drove into pads the wrong way and were thrown back.
+//!
 //! # The search
 //!
 //! [`NavGraph::get_path`]: two points in the same area get the straight path.
@@ -239,6 +245,52 @@ pub struct NavGraph {
     area_map: AreaMap,
     /// What a car must not touch ([`NavGraph::set_hazards`]).
     hazards: Vec<Hazard>,
+    /// What throws a car one way ([`NavGraph::set_pushes`]).
+    pushes: Vec<Push>,
+}
+
+/// A boost pad: whatever touches its box is thrown along `dir`. New in the
+/// port, see [`NavGraph::get_path_for`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Push {
+    /// Its box, world.
+    pub min: Vec2,
+    pub max: Vec2,
+    /// Which way it throws (a unit vector).
+    pub dir: Vec2,
+}
+
+impl Push {
+    /// Whether a car that needs `room` going from `a` to `b` crosses it the
+    /// other way: it touches the box and goes more against `dir` than across.
+    pub fn against(&self, a: Vec2, b: Vec2, room: f32) -> bool {
+        let grow = Vec2::splat(room * 0.5);
+        (b - a).normalize_or_zero().dot(self.dir) < -AGAINST_PUSH_COS && segment_crosses_box(a, b, self.min - grow, self.max + grow)
+    }
+}
+
+/// Whether the segment from `a` to `b` crosses the box from `min` to `max`.
+pub fn segment_crosses_box(a: Vec2, b: Vec2, min: Vec2, max: Vec2) -> bool {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for axis in 0..2 {
+        if d[axis].abs() < f32::EPSILON {
+            if a[axis] < min[axis] || a[axis] > max[axis] {
+                return false;
+            }
+            continue;
+        }
+        let (mut near, mut far) = ((min[axis] - a[axis]) / d[axis], (max[axis] - a[axis]) / d[axis]);
+        if near > far {
+            std::mem::swap(&mut near, &mut far);
+        }
+        t0 = t0.max(near);
+        t1 = t1.min(far);
+        if t0 > t1 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Something a car must keep clear of on its way: a bomb that goes off at a
@@ -264,6 +316,11 @@ const CENTER_NODE_THRESHOLD_DISTANCE_RATE: f32 = 1.1;
 pub const NARROW_WEIGHT: f32 = 10.0;
 /// How many times a leg that passes too near a [`Hazard`] counts.
 pub const HAZARD_WEIGHT: f32 = 20.0;
+/// How many times a leg that crosses a [`Push`] against it counts.
+pub const AGAINST_PUSH_WEIGHT: f32 = 30.0;
+/// A leg goes against a push when its direction is this far round from the
+/// push's (the cosine; 0.3: more than about 107°).
+const AGAINST_PUSH_COS: f32 = 0.3;
 /// The room kept between a car and a hazard on top of half its room, world
 /// units: the car's corners reach further than its middle (the buggy's
 /// half-diagonal is 1.25 against 0.86), and a bomb another car sets off
@@ -308,6 +365,7 @@ impl NavGraph {
             lists: Vec::new(),
             area_map: AreaMap::new(width, height, cell),
             hazards: Vec::new(),
+            pushes: Vec::new(),
         };
         let rects = extract_all_rectangles(width, height, distance, |x, y, d| d >= 0.0 && usable(x, y));
 
@@ -648,7 +706,7 @@ impl NavGraph {
             // 0.001 marks the start nodes as reached.
             let node = &self.nodes[id];
             let narrow = if node.opening < room { NARROW_WEIGHT } else { 1.0 };
-            let risk = self.risk(start, node.pos, room);
+            let risk = self.risk(start, node.pos, room) * self.push_weight(start, node.pos, room);
             distances[id] = (NavGraph::distance_to(start, node) * narrow * risk).max(0.001);
             queue.push_back(id);
         }
@@ -657,7 +715,7 @@ impl NavGraph {
         while let Some(id) = queue.pop_front() {
             let node = &self.nodes[id];
             if self.in_area_of(end, node) {
-                let d = distances[id] + NavGraph::distance_to(end, node) * self.risk(node.pos, end, room);
+                let d = distances[id] + NavGraph::distance_to(end, node) * self.risk(node.pos, end, room) * self.push_weight(node.pos, end, room);
                 if d < final_distance {
                     final_distance = d;
                     final_node = Some(id);
@@ -666,7 +724,7 @@ impl NavGraph {
                 for (index, link) in node.links.iter().enumerate() {
                     let to = &self.nodes[link.to];
                     let narrow = if to.opening < room { NARROW_WEIGHT } else { 1.0 };
-                    let d = distances[id] + link.distance * narrow * self.risk(node.pos, to.pos, room);
+                    let d = distances[id] + link.distance * narrow * self.risk(node.pos, to.pos, room) * self.push_weight(node.pos, to.pos, room);
                     if d < distances[link.to] || distances[link.to] == 0.0 {
                         distances[link.to] = d;
                         back[link.to] = Some(LinkRef { node: id, index });
@@ -708,6 +766,23 @@ impl NavGraph {
 
     pub fn hazards(&self) -> &[Hazard] {
         &self.hazards
+    }
+
+    /// The boost pads; the path search keeps off crossing them the other
+    /// way ([`get_path_for`](Self::get_path_for)). They replace the ones
+    /// before.
+    pub fn set_pushes(&mut self, pushes: Vec<Push>) {
+        self.pushes = pushes;
+    }
+
+    pub fn pushes(&self) -> &[Push] {
+        &self.pushes
+    }
+
+    /// [`AGAINST_PUSH_WEIGHT`] for a leg from `a` to `b` that crosses a push
+    /// the other way, else 1.
+    fn push_weight(&self, a: Vec2, b: Vec2, room: f32) -> f32 {
+        if self.pushes.iter().any(|p| p.against(a, b, room)) { AGAINST_PUSH_WEIGHT } else { 1.0 }
     }
 
     fn clearance(hazard: &Hazard, room: f32) -> f32 {
