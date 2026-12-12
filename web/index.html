@@ -3,17 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#06191e">
   <title>TileRider</title>
   <style>
-    html, body { margin: 0; height: 100%; background: #000; color: #aaa; font: 14px monospace; overflow: hidden; }
+    html, body { margin: 0; height: 100%; background: #06191e; color: #ffda9d; font: 14px monospace; overflow: hidden; overscroll-behavior: none; }
     #bevy { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
-    #status { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; }
-    #build { position: fixed; right: 6px; bottom: 4px; font-size: 10px; color: #777; pointer-events: none; }
+    #status {
+      position: fixed; inset: 0; display: grid; place-content: center; text-align: center;
+      pointer-events: none; background: radial-gradient(ellipse, #174348, #06191e 70%);
+    }
+    #status strong {
+      font: 600 clamp(21px, 6vw, 38px) Georgia, serif; letter-spacing: .17em;
+      padding: .28em .3em .28em .47em; border-block: 3px double #c09b60;
+    }
+    #status span { margin-top: 1.4em; color: #9ce3db; letter-spacing: .18em; font-size: 11px; }
+    @media (prefers-reduced-motion: no-preference) {
+      #status span { animation: pulse 1.2s ease-in-out infinite alternate; }
+      @keyframes pulse { to { opacity: .4; } }
+    }
+    #build { position: fixed; right: 6px; bottom: 4px; font-size: 10px; color: #92aba9; text-shadow: 0 1px 2px #041215; pointer-events: none; }
   </style>
 </head>
 <body>
   <canvas id="bevy" tabindex="0"></canvas>
-  <div id="status">Loading…</div>
+  <div id="status" role="status"><strong>TILERIDER</strong><span>LOADING</span></div>
   <!-- CI fills in the commit and build time; a local build shows "dev". -->
   <div id="build" data-sha="__BUILD_SHA__" data-time="__BUILD_TIME__"></div>
   <script>

@@ -7,10 +7,12 @@
 
 pub mod additive_light;
 pub mod animate;
+pub(crate) mod art;
 pub mod camera;
 pub mod dark_corners;
 pub mod dirty_lens;
 pub mod effect_canvas;
+mod foundry;
 pub mod frozen_glass;
 pub mod layers;
 pub mod glow;
@@ -19,6 +21,7 @@ pub mod lines;
 pub mod map_mesh;
 pub mod outland;
 pub mod particles;
+mod running_lights;
 pub mod shadow;
 pub mod snow;
 pub mod spin;
@@ -34,12 +37,14 @@ pub struct RenderPlugin;
 
 impl Plugin for RenderPlugin {
     fn build(&self, app: &mut App) {
+        art::register(app);
         // `Renderer.Draw` clears to the background colour; it shows past
         // the outland's rim.
         let [r, g, b] = map_mesh::BACKGROUND;
         app.insert_resource(ClearColor(Color::srgb(r, g, b)))
             .add_plugins((
                 camera::CameraPlugin,
+                foundry::FoundryPlugin,
                 sprite::SpritePlugin,
                 lines::LinePlugin,
                 additive_light::AdditiveLightPlugin,
@@ -53,11 +58,15 @@ impl Plugin for RenderPlugin {
                 glow::GlowPlugin,
                 particles::ParticlesPlugin,
             ))
+            .add_plugins(running_lights::RunningLightsPlugin)
             .add_systems(OnEnter(GameState::Playing), spawn_map_meshes);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_map_meshes(
+    server: Res<AssetServer>,
+    mut plates: ResMut<Assets<foundry::Foundry>>,
     mut commands: Commands,
     map: Res<LoadedMap>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -66,11 +75,7 @@ fn spawn_map_meshes(
     mut line_materials: ResMut<Assets<lines::LineMaterial>>,
 ) {
     let (floor, walls) = map_mesh::build_map_meshes(&map);
-    let material = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        unlit: true,
-        ..default()
-    });
+    let material = plates.add(foundry::Foundry::new(&server));
     commands.spawn((
         Name::new("Floor"),
         MapEntity,
@@ -90,7 +95,7 @@ fn spawn_map_meshes(
         Mesh3d(meshes.add(outland)),
         // Seen from inside the funnel, whichever way its quads wind.
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::WHITE,
+            base_color: Color::srgb(0.12, 0.27, 0.30),
             unlit: true,
             cull_mode: None,
             ..default()

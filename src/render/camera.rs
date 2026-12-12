@@ -274,7 +274,9 @@ fn spawn_camera(mut commands: Commands) {
         }),
         Tonemapping::None,
         bevy::core_pipeline::tonemapping::DebandDither::Disabled,
-        Msaa::Sample4,
+        // High-DPI phones already rasterize several samples per CSS pixel.
+        // Avoid the extra multisampled colour and depth targets on WebGL.
+        if cfg!(target_arch = "wasm32") { Msaa::Off } else { Msaa::Sample4 },
         MainCamera::default(),
         Transform::from_xyz(0.0, 0.0, CAMERA_HEIGHT).looking_at(Vec3::ZERO, Vec3::Y),
     ));

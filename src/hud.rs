@@ -1,5 +1,4 @@
-//! Debug text until the real HUD: map name, coins, controls, level end,
-//! frames per second, the additive light's strength. `R` restarts the map;
+//! Compact instrument strip. F3 adds controls and rendering diagnostics. `R` restarts the map;
 //! `N` skips to the next one.
 //! The frame rate is also logged every few seconds, to compare builds.
 
@@ -12,7 +11,7 @@ use crate::pickups::CoinCount;
 use crate::triggers::LevelEnd;
 
 #[derive(Component)]
-struct DebugText;
+struct InstrumentStrip;
 
 pub struct HudPlugin;
 
@@ -21,7 +20,7 @@ impl Plugin for HudPlugin {
         if !app.is_plugin_added::<FrameTimeDiagnosticsPlugin>() {
             app.add_plugins(FrameTimeDiagnosticsPlugin::default());
         }
-        app.add_systems(Startup, spawn_text)
+        app.add_systems(OnEnter(GameState::Playing), spawn_text)
             .add_systems(Update, (update_text, map_keys).run_if(in_state(GameState::Playing)))
             .add_systems(Update, log_frame_rate);
     }
@@ -29,18 +28,26 @@ impl Plugin for HudPlugin {
 
 fn spawn_text(mut commands: Commands) {
     commands.spawn((
-        DebugText,
+        InstrumentStrip,
+        crate::game::MapEntity,
+        GlobalZIndex(79),
+        Pickable::IGNORE,
         Text::new(""),
         TextFont {
-            font_size: FontSize::Px(16.0),
+            font_size: FontSize::Px(13.0),
             ..default()
         },
-        TextColor(Color::WHITE),
+        TextColor(Color::srgb(1.0, 0.86, 0.61)),
+        BackgroundColor(Color::srgba(0.015, 0.06, 0.075, 0.88)),
+        BorderColor::all(Color::srgb(0.27, 0.83, 0.76)),
         Node {
             position_type: PositionType::Absolute,
             // At the bottom: the player's HUD and the splashes' top
             // layers are at the top, scaled with the window.
-            bottom: Val::Px(8.0),
+            max_width: Val::Percent(94.0),
+            padding: UiRect::axes(Val::Px(9.0), Val::Px(5.0)),
+            border: UiRect::left(Val::Px(2.0)),
+            bottom: Val::Px(16.0),
             left: Val::Px(8.0),
             ..default()
         },
@@ -75,22 +82,28 @@ fn update_text(
     ),
     name: Res<CurrentMapName>,
     coins: Res<CoinCount>,
-    scheme: Res<ActiveScheme>,
+    (scheme, keys, mut debug): (Res<ActiveScheme>, Res<ButtonInput<KeyCode>>, Local<bool>),
     (end, respawn): (Res<LevelEnd>, Res<crate::game_mode::Respawn>),
-    mut text: Query<&mut Text, With<DebugText>>,
+    mut text: Query<&mut Text, With<InstrumentStrip>>,
 ) {
     let done = if end.timer.is_some() { "\nLEVEL COMPLETE" } else { "" };
-    // The additive light's strength, on maps that have one.
-    let glow = map
-        .filter(|m| m.light.additive.is_some())
-        .map_or(String::new(), |_| format!("  glow {:.2}", boost.0));
-    let fps = frame_rate(&diagnostics).map_or(String::new(), |(fps, ms)| format!("  {fps:.0} fps {ms:.1} ms"));
-    // Lives count once there is somewhere to come back to.
-    let lives = respawn.point.map_or(String::new(), |_| format!("  lives {}", respawn.lives.max(0)));
-    let s = format!(
-        "{}  gears {}/{}{lives}  [{:?}]  R restart, N next{fps}{glow}  flash {:.2}{}",
-        name.0, coins.collected, coins.total, *scheme, flash.0, done
-    );
+    if keys.just_pressed(KeyCode::F3) {
+        *debug = !*debug;
+    }
+    let mut s = format!("{}   /   GEARS {} / {}", name.0, coins.collected, coins.total);
+    if respawn.point.is_some() {
+        s.push_str(&format!("   LIVES {}", respawn.lives.max(0)));
+    }
+    s.push_str(done);
+    if *debug {
+        s.push_str(&format!("\n{:?}   R restart   N next   flash {:.2}", *scheme, flash.0));
+        if map.is_some_and(|m| m.light.additive.is_some()) {
+            s.push_str(&format!("  glow {:.2}", boost.0));
+        }
+        if let Some((fps, ms)) = frame_rate(&diagnostics) {
+            s.push_str(&format!("  {fps:.0} fps {ms:.1} ms"));
+        }
+    }
     for mut t in &mut text {
         if t.0 != s {
             t.0 = s.clone();

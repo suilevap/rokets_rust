@@ -17,7 +17,7 @@
 //!   light in their vertex colours, the light times a lift of their own
 //!   colour (the "Mul_Add05" vertex light, `wall_light`).
 //!
-//! All meshes use Bevy's standard unlit material and linear vertex colours.
+//! The foundry material shades the plates with linear vertex colours.
 //! Wall sides share one colour ramp by absolute height, so unequal wall
 //! heights do not give their common edge different gradients.
 
@@ -31,12 +31,11 @@ use std::f32::consts::PI;
 use crate::game::LoadedMap;
 use crate::light::bake::LightMap;
 use crate::map::grid::MapGrid;
-use crate::render::layers::FLOOR_TOP;
+use crate::render::{foundry, layers::FLOOR_TOP};
 use crate::units::from_cs_rotation;
 
-/// `MapManager.BackgroundColor` (CornflowerBlue): the clear colour, the
-/// bottom of the outland, and what pale tiles are mixed from.
-pub const BACKGROUND: [f32; 3] = [100.0 / 255.0, 149.0 / 255.0, 237.0 / 255.0];
+/// The void visible under the deck, also the foot of the outland.
+pub const BACKGROUND: [f32; 3] = [0.025, 0.059, 0.078];
 /// Reference height for the face fade in `Primitive3d.InitPositionWithLight`.
 const WALL_FADE_HEIGHT: f32 = 8.0;
 /// How far tiles sink, per C# depth unit (`DepthConst.FloorMaxDepthScale`):
@@ -50,16 +49,18 @@ pub(crate) struct MeshBuilder {
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
+    uvs: Vec<[f32; 2]>,
 }
 
 impl MeshBuilder {
     /// A quad from four corners (counter-clockwise seen from its front),
     /// each with an sRGB colour.
     pub(crate) fn quad(&mut self, corners: [Vec3; 4], colors: [[f32; 3]; 4]) {
-        self.quad_linear(corners, colors.map(linear_color));
+        self.quad_linear(corners, colors.map(linear_color), [[0.0; 2]; 4]);
     }
 
-    fn quad_linear(&mut self, corners: [Vec3; 4], colors: [[f32; 4]; 4]) {
+    fn quad_linear(&mut self, corners: [Vec3; 4], colors: [[f32; 4]; 4], uvs: [[f32; 2]; 4]) {
+        self.uvs.extend(uvs);
         let n = (corners[1] - corners[0])
             .cross(corners[3] - corners[0])
             .normalize_or_zero();
@@ -81,6 +82,7 @@ impl MeshBuilder {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
         .with_inserted_indices(Indices::U32(self.indices))
     }
 }
@@ -204,11 +206,13 @@ fn build_floor(grid: &MapGrid, cell: f32, rng: &mut SmallRng) -> Mesh {
                 center += Vec2::splat(0.5);
             }
             let cell_color = grid.cell(xi, yi).expect("in map").color;
+            // The map paints the enamel over a neutral nickel substrate.
+            let nickel = [0.91, 0.96, 0.98];
             let mut color = if cell_color.a < 10 {
-                lerp3(BACKGROUND, [1.0; 3], amount * 0.7)
+                nickel
             } else {
                 let [r, g, b, a] = cell_color.to_f32();
-                lerp3(BACKGROUND, [r, g, b], a)
+                lerp3(nickel, [r, g, b], a * 0.65)
             };
             // Depth below the walls' base, in world units.
             let mut depth = (amount * cell * 2.0 + 1.0) * FLOOR_DEPTH_SCALE;
@@ -241,7 +245,7 @@ fn build_floor(grid: &MapGrid, cell: f32, rng: &mut SmallRng) -> Mesh {
                     c.z -= top - FLOOR_TOP;
                 }
             }
-            mb.quad(corners, [color; 4]);
+            mb.quad_linear(corners, [linear_color(color); 4], foundry::deck(xi, yi));
         }
     }
     mb.build()
@@ -296,6 +300,7 @@ fn build_walls(grid: &MapGrid, light: &LightMap, cell: f32) -> Mesh {
             mb.quad_linear(
                 order.map(|i| to3(cells[i], h)),
                 order.map(|i| [lit[i][0], lit[i][1], lit[i][2], 1.0]),
+                foundry::cap(x, y, order),
             );
 
             // Faces: up (y-1), right, down, left, with the two top corners
@@ -329,6 +334,7 @@ fn build_walls(grid: &MapGrid, light: &LightMap, cell: f32) -> Mesh {
                         wall_side_color(lit[a], h),
                         wall_side_color(lit[b], h),
                     ],
+                    foundry::face(x, y),
                 );
             }
         }
@@ -365,6 +371,7 @@ fn build_walls(grid: &MapGrid, light: &LightMap, cell: f32) -> Mesh {
             mb.quad_linear(
                 tri,
                 [a, c, bb, bb].map(|i| [lit[i][0], lit[i][1], lit[i][2], 1.0]),
+                foundry::cap(x, y, [a, c, bb, bb]),
             );
             // The diagonal face from c to a, facing the open corner.
             mb.quad_linear(
@@ -380,6 +387,7 @@ fn build_walls(grid: &MapGrid, light: &LightMap, cell: f32) -> Mesh {
                     wall_side_color(lit[c], h),
                     wall_side_color(lit[a], h),
                 ],
+                foundry::face(x, y),
             );
         }
     }

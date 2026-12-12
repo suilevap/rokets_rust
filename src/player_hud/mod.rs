@@ -217,7 +217,13 @@ fn draw(
         {
             image.image = handle.clone();
         }
-        image.color = Color::srgba(item.color[0], item.color[1], item.color[2], item.color[3]);
+        // Warm instrument glass. Leave damage, heal and shield colours intact.
+        let [r, g, b, a] = item.color;
+        image.color = if r == g && g == b {
+            Color::srgba(r, g * 0.82, b * 0.51, a)
+        } else {
+            Color::srgba(r, g, b, a)
+        };
         transform.rotation = Rot2::radians(item.rotation);
         *visibility = Visibility::Inherited;
     }

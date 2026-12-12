@@ -28,8 +28,8 @@ cargo run --release -- -m LetItSnowDay
 | `--size WxH` | Window size (default 1280x720; `720x1280` for portrait) |
 | `--start x,y` | Put the car at that map cell instead of the map's start (first map only) |
 | `--car NAME` | Give the player that car of `Cars.xml` (on every map), e.g. `Truck` to try the rocket launcher no map gives the player |
-| `--glow X` | How strongly the additive (HDR) light of lamps with an `AdditiveRate` is added (default 3; `[` and `]` turn it by 0.25 while playing, shown as `glow` in the top line) |
-| `--flash X` | How much brighter additive effects (flashes, sparks, bullet trails, the aim line) are drawn (default 1.5; `;` and `'` turn it by 0.25 while playing, shown as `flash` in the top line) |
+| `--glow X` | How strongly the additive (HDR) light of lamps with an `AdditiveRate` is added (default 3; `[` and `]` turn it by 0.25 while playing, shown as `glow` in the F3 display) |
+| `--flash X` | How much brighter additive effects (flashes, sparks, bullet trails, the aim line) are drawn (default 1.5; `;` and `'` turn it by 0.25 while playing, shown as `flash` in the F3 display) |
 | `--lang LANG` | The maps' texts in another language: `ru`, `de`, `es`, `it`, `be` (default English; `en` forces English over a saved language). Wins over the saved setting for this run |
 | `--drive SCRIPT` | Drive by script, `x,y:seconds;...` (stick in world directions, y up; `x,y,g:seconds` also holds the gadget, aimed ahead, `x,y,f:seconds` the trigger, the gun firing where it points), logging the car's path every 0.1 s |
 | `--run ACTION` | With `--drive`: run that map action on the script's first step (repeat it for several), as the C# game's debug server does with `/run?cmd=ACTION`, e.g. an AI's `MoveCargoOrder` |
@@ -138,6 +138,8 @@ The Hammer (a saw on the nose, drawn under the car) works by itself: drive
 into things with it. It hurts bombs, red boxes and cars by the car's speed
 (4 to 8) and shoves what it hits; it has no aim line, no fire zone and the
 mouse and the gamepad do not fire it (the fire keys only spend its energy).
+
+The lower strip shows the map, collected gears and remaining lives after a checkpoint. Press `F3` to toggle frame timing, input and lighting diagnostics.
 
 The HUD at the top shows the car's health (a cell for each 4 points; lost ones fade out red, a shimmer runs along) and its shield (thin cells), with the gadget's and the gun's icons to the left of them (not while the last device is touch), and when a life is spent at a respawn point a battery with the lives left appears in the middle of the screen. The score is not shown yet.
 

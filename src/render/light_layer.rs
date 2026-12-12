@@ -55,8 +55,16 @@ pub fn light_quad(map: &LoadedMap, z: f32) -> (Mesh, Transform) {
 /// The layer's quad and material.
 pub fn build_light_layer(map: &LoadedMap, images: &mut Assets<Image>) -> (Mesh, StandardMaterial, Transform) {
     let (mesh, transform) = light_quad(map, LIGHT_Z);
+    // Cool bounce in shadow, warm lamp centres. Only grade the GPU
+    // copy, keeping the original baked field for gameplay and shadows.
+    let (w, h, mut pixels) = map.light.layer_image();
+    for [r, g, b] in &mut pixels {
+        *r = 0.09 + 0.91 * *r;
+        *g = 0.18 + 0.80 * *g;
+        *b = 0.24 + 0.64 * *b;
+    }
     let material = StandardMaterial {
-        base_color_texture: Some(images.add(light_texture(map.light.layer_image()))),
+        base_color_texture: Some(images.add(light_texture((w, h, pixels)))),
         unlit: true,
         alpha_mode: AlphaMode::Multiply,
         depth_bias: LIGHT_DEPTH_BIAS,

@@ -36,7 +36,7 @@ main
 | `settings` | `Settings` (serde, plain data) and the `Store` it is kept in: a JSON file in the platform config folder natively, `localStorage` in the browser; `SettingsPlugin` (added by `main` before the game, so `info::Language` is set from it) loads it at start, applies the command line's `Overrides` for the run (not saved), saves on change (a failing store only warns), and keeps `Settings::music` and the `Jukebox` (so `M`) in step. `ControlScheme::in_effect` is the one place that says whether the one-finger Smart scheme is on (`controls` and `assist` read it); `--controls` is an `Overrides` entry (`tests/settings.rs`) | `Settings.cs` (constants and statics, not persisted) |
 | `game` | States `Loading → Playing` (`Failed`; `Menu` for the map menu), `LoadedMap`, `MapEntity` (despawned on leaving a map), `ChangeMap` (restart / next) | `MapManager.SetMap` |
 | `render/map_mesh` | Floor of loose, tilted tiles, always below the ground plane, those next to a wall leaning on it (edge by the wall up, turned by the distance field's gradient × π/8); walls as blocks with fading faces and their light in the vertex colours (the baked multiplier times a fitted lift of the wall colour); tiles are lit by the light layer | `TilesMap.AddTiles2`, `Primitive3d`, `RenderSettings` "Mul_Add05" |
-| Wall colours (`render/map_mesh`) | The standard unlit material uses linear vertex colours from one ramp by absolute height. Light saturates before the face fade (the tone is a fitted curve in linear float: `light × (0.23 + 2.1 × colour^0.66)`, clamped to 1; the fade is the XNA 0.5 and 0.95 as linear factors 0.214 and 0.890); each side starts at the floor, including the hidden part behind a shorter neighbour. Equal-height corner wedges hide internal faces. The gradient approximates XNA in linear RGB, keeping height changes seamless | `Primitive3d.InitPositionWithLight`, `RenderSettings` "Mul_Add05" |
+| Wall colours (`render/map_mesh`) | The foundry material uses linear vertex colours from one ramp by absolute height. Light saturates before the face fade (the tone is a fitted curve in linear float: `light × (0.23 + 2.1 × colour^0.66)`, clamped to 1; the fade is the XNA 0.5 and 0.95 as linear factors 0.214 and 0.890); each side starts at the floor, including the hidden part behind a shorter neighbour. Equal-height corner wedges hide internal faces. The gradient approximates XNA in linear RGB, keeping height changes seamless | `Primitive3d.InitPositionWithLight`, `RenderSettings` "Mul_Add05" |
 | `render/wall_outline` | Black strips 3/32 units wide along height changes and wall feet, including the map boundary. Squares and corner wedges share mitered joins; feet straddle the edge with their inner half hidden by the wall. Each convex corner uses one upright quad ending at the higher adjacent surface. The shared `render/lines` material rotates its width towards the camera on the GPU; top/foot strips keep their flat miters. One static mesh; tops lifted, feet lowered and uprights offset towards the camera by 0.1/32 units | `Primitive3d.AddBorders`, `LinePrimitive` (`InitVertical`), `StaticLinesWidth` |
 | `render/lines` | Reusable unlit 3D ribbon renderer: `LineMeshBuilder` batches arbitrary segments with per-segment world width and optional fixed quads; `LineMaterial` controls colour/opacity and camera offset. Two triangles per segment, expanded on the GPU using the segment axis and current view. Independent of maps and the world up direction; see `cargo run --example lines` | Generalised from `LinePrimitive` |
 | `render/additive_light` | The additive (HDR) light of lamps with an `AdditiveRate`, laid over the map with an additive blend and no depth test (over walls and cars, as C#); shown by `rate²` (boosted ×2 for Bevy's linear blending against XNA's sRGB sums) where `rate` eases (0.75/s) towards `1 − min(v / 0.2, 1)`, `v` the additive light where the camera looks: the eye adapting to the dark. A standard unlit material whose extension only turns off the depth test | `LightManager` (`IgnoreDepthWorldAdditive`), `HdrHelper` |
@@ -113,10 +113,36 @@ main
 | `render/spin` | `Spin`: turns on the spot | `Coin` |
 | `animation` | Animation as plain data: `Wave` (sawtooth / triangle phase over game time), `ColorTrack` (colour keyframes, stepped or blended), `Pulse` (one-shot blend). Unit-tested | `PhaseHelper`, `PeriodicUpdate.RemainPart` |
 | `render/animate` | `TintLoop` (a colour track on a wave, per sprite) and `TintPulse` (a one-shot blend over an entity's sprites); game time pauses and slows with the game, and loops on the same wave stay in step | `PhaseHelper` users |
-| `hud` | Debug text, `R` / `N` keys | — |
+| `hud` | Map and gear strip with optional F3 diagnostics, `R` / `N` keys | — |
 | `player_hud` | What the player sees all level, Bevy UI in `Update`: the health cells (damage trail, heal fade, shimmer), the shield's thin cells, the gadget's and weapon's icons beside them (not on touch) and the lives battery when a life is spent (`game_mode::LifeSpent`); `model` is the layout as plain data (tested). The energy bar under the cells is `weapon::view`'s. No hot-seat offsets, no score | `PlayerCarControlBase.DrawUI`, `ParticleSystemManager.ShowEnergy` |
 | `script` | `--drive`: scripted stick input and a logged path, and `--trace`: other entities' paths (and health), for comparing driving with the C# game (`tools/compare.py`, against its `/drive` and `/trace`) | `DriveCommand`, `ScriptedCarControl` (debug only, added for this) |
 | `autoplay`, `ai/planner` | `--autoplay` (step 7 of `docs/plans/AI_COMPOSITION.md`): the AI player plays a map by itself and the run ends with one stdout line, `AUTOPLAY map=… result=won\|lost\|timeout\|error secs=… deaths=… objectives=collected/total`, then exits (no window needed to look at it: it runs under `xvfb`; `tools/autoplay_campaign.py` runs the campaign and writes a markdown table). `main` turns the option into the `Autoplay` and `Planner` resources, the Smart scheme (so the car has its brain and the fire reflex) and the music off; `--autoplay-secs N` is the game-time limit, `--autoplay-fast` runs the game four times faster than the clock. `autoplay.rs` watches: won when `LevelEnd` shows "Level complete" (or `ChangeMap::Next`), lost on `ChangeMap::Restart` (the car out of lives, or the map's own `RestartMap`), timeout, error when the map fails to load; the pure `verdict` and `report` are tested. `ai/planner.rs`: the `Planner` resource turns the planner on; `plan_orders` (`FixedUpdate`, before `OrderSystems`) picks a goal (the pure `choose` / `plan`: the nearest gear within 30 units of path, else the nearest finish area, else the nearest far gear; paths and reachability from `Navigation`, only the six nearest gears asked) and gives the player's car one `OrderKind::Move`, `RemoveOnTry`, `OrderSource::Planner` (lowest priority: a tap of the player's suspends it and it resumes after; the planner gives nothing while a player's order is first); it re-plans when the order ends (`OrderEnded`) and every 3 s, and gives a goal up after three failed tries. The finish areas are the map's triggers the player alone sets off whose actions reach `NextMap` through named actions and sequences (`winning_triggers`, made into `WinZones` on entering a map; `Triggers::is_armed` says whether one is still live). `tests/ai_planner.rs` | none (new) |
+
+## Foundry art direction
+
+The level grid, generation seed, light bake, wall heights and tile positions
+still come from the original pipeline above. The presentation differs from
+the C# reference in these places.
+
+- `render/foundry` assigns a plate by cell coordinates without consuming
+  random numbers. The 512 × 512 sRGB atlas has four 128-pixel plates per
+  row. Rows 0–1 are the deck, row 2 wall caps, row 3 upright faces. UVs
+  follow the mesh's corner order, including the alternate light diagonal
+  and triangular fillers. Keep a half-texel inset for linear sampling.
+- The opaque shader uses one texture sample, a view-dependent brushed
+  reflection and a glow mask from the bright green channel on walls.
+  The floor still receives the multiply pass. Only the uploaded ground
+  light and sprite tints get cool fill. Glass streaks and particle colour
+  gradients use the existing additive passes. The local car's beams and
+  tail lights share one depth-tested decal on the trail layer. These are
+  visual effects and do not affect visibility checks or cast new shadows.
+- `render/art` maps selected content names to embedded 2× paintings. Keep
+  the original aspect and logical size. Cars and sensors use those sizes
+  to build their colliders. The art test checks each pair of PNG headers.
+  The new artwork lives with the render and menu code so importing the
+  original game content leaves it intact.
+- WebGL uses single-sample targets to limit bandwidth on high-DPI screens.
+  Desktop native builds keep four samples. Neither path adds a screen pass.
 
 ## Conventions
 
