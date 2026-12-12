@@ -45,11 +45,21 @@
 //! ([`NavGraph::avoid_hazards`], [`NavPath::with_gates`]). C#'s cars drove over bombs unless a map's
 //! `ChangeAreaWeight` kept them off.
 //!
+//! And: floor that the map's picture leaves out of navigation (its alpha
+//! is 0, as `BuildFromDistanceField`'s predicate has it) is in no area, and
+//! C# found no way from or to a point there. The search now takes the
+//! nearest area over floor within [`NEAR_AREA_CELLS`] cells
+//! ([`NavGraph::get_nearest`]): Middleware's player starts in such a bay.
+//!
 //! And: boost pads ([`Push`], [`NavGraph::set_pushes`]) throw a car along
 //! their facing at 30 units a second, faster than it drives, so it cannot
 //! cross one the other way. A leg that crosses a pad against its facing is
 //! [`AGAINST_PUSH_WEIGHT`] times dear; along it or across it, as dear as
-//! ever. C#'s cars drove into pads the wrong way and were thrown back.
+//! ever. A leg of the path found that still crosses one the wrong way goes
+//! round it as round a bomb ([`NavGraph::avoid_hazards`]), its clearance the
+//! pad's half-diagonal and half the car's room: the way between staggered
+//! pads, which one area's straight leg would not find. C#'s cars drove into
+//! pads the wrong way and were thrown back.
 //!
 //! # The search
 //!
@@ -197,6 +207,8 @@ struct AreaMap {
     columns: usize,
     rows: usize,
     data: Vec<AreaId>,
+    /// Which cells are floor (the distance field's sign), areas or not.
+    floor: Vec<bool>,
 }
 
 impl AreaMap {
@@ -206,17 +218,63 @@ impl AreaMap {
         let height = (height_cells as f32 * cell) as i32 as f32;
         let columns = (width / cell) as usize + 1;
         let rows = (height / cell) as usize + 1;
-        AreaMap { width, height, cell, columns, rows, data: vec![0; columns * rows] }
+        AreaMap { width, height, cell, columns, rows, data: vec![0; columns * rows], floor: vec![false; columns * rows] }
+    }
+
+    /// The cell a world point (y up) is in, if on the map.
+    fn cell_of(&self, pos: Vec2) -> Option<(usize, usize)> {
+        let (x, y) = (pos.x, -pos.y);
+        if x < 0.0 || y < 0.0 || x >= self.width || y >= self.height {
+            return None;
+        }
+        Some(((x / self.cell) as usize, (y / self.cell) as usize))
+    }
+
+    /// The area of `pos`, or, for floor in no area (a cell the map's picture
+    /// leaves out of navigation), the area of the nearest cell that has one,
+    /// reached over floor within [`NEAR_AREA_CELLS`] steps. New in the port.
+    fn near(&self, pos: Vec2) -> AreaId {
+        let id = self.at(pos);
+        if id != 0 {
+            return id;
+        }
+        let Some((x, y)) = self.cell_of(pos) else {
+            return 0;
+        };
+        let index = |x: usize, y: usize| y * self.columns + x;
+        if !self.floor.get(index(x, y)).copied().unwrap_or(false) {
+            return 0;
+        }
+        let mut seen = vec![(x, y)];
+        let mut ring = vec![(x, y)];
+        for _ in 0..NEAR_AREA_CELLS {
+            let mut next = Vec::new();
+            for (cx, cy) in ring {
+                for (dx, dy) in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+                    let (nx, ny) = (cx as i64 + dx, cy as i64 + dy);
+                    if nx < 0 || ny < 0 || nx as usize >= self.columns || ny as usize >= self.rows {
+                        continue;
+                    }
+                    let (nx, ny) = (nx as usize, ny as usize);
+                    if seen.contains(&(nx, ny)) || !self.floor[index(nx, ny)] {
+                        continue;
+                    }
+                    let id = self.data[index(nx, ny)];
+                    if id != 0 {
+                        return id;
+                    }
+                    seen.push((nx, ny));
+                    next.push((nx, ny));
+                }
+            }
+            ring = next;
+        }
+        0
     }
 
     /// `GetItem(Vector2)`, for a world point (y up): the map's rows go down.
     fn at(&self, pos: Vec2) -> AreaId {
-        let (x, y) = (pos.x, -pos.y);
-        if x < 0.0 || y < 0.0 || x >= self.width || y >= self.height {
-            return 0;
-        }
-        let (i, j) = ((x / self.cell) as usize, (y / self.cell) as usize);
-        self.data.get(j * self.columns + i).copied().unwrap_or(0)
+        self.cell_of(pos).and_then(|(i, j)| self.data.get(j * self.columns + i).copied()).unwrap_or(0)
     }
 
     /// `FillRect`, in cells.
@@ -263,6 +321,17 @@ pub struct Push {
 impl Push {
     /// Whether a car that needs `room` going from `a` to `b` crosses it the
     /// other way: it touches the box and goes more against `dir` than across.
+    /// Its middle.
+    pub fn center(&self) -> Vec2 {
+        (self.min + self.max) * 0.5
+    }
+
+    /// How near the middle of a car that needs `room` may come to its
+    /// middle without touching it (its half-diagonal and half the room).
+    pub fn clearance(&self, room: f32) -> f32 {
+        (self.max - self.min).length() * 0.5 + room * 0.5
+    }
+
     pub fn against(&self, a: Vec2, b: Vec2, room: f32) -> bool {
         let grow = Vec2::splat(room * 0.5);
         (b - a).normalize_or_zero().dot(self.dir) < -AGAINST_PUSH_COS && segment_crosses_box(a, b, self.min - grow, self.max + grow)
@@ -308,6 +377,10 @@ impl Hazard {
         self.radius + room * 0.5 + HAZARD_MARGIN
     }
 }
+
+/// How many cells over floor a point in no area looks for one
+/// ([`NavGraph::get_nearest`]).
+pub const NEAR_AREA_CELLS: usize = 4;
 
 /// `CenterNodeThresholdDistanceRate`.
 const CENTER_NODE_THRESHOLD_DISTANCE_RATE: f32 = 1.1;
@@ -367,6 +440,12 @@ impl NavGraph {
             hazards: Vec::new(),
             pushes: Vec::new(),
         };
+        for (i, &d) in distance.iter().enumerate().take(width * height) {
+            let (x, y) = (i % width, i / width);
+            if d >= 0.0 && x < graph.area_map.columns && y < graph.area_map.rows {
+                graph.area_map.floor[y * graph.area_map.columns + x] = true;
+            }
+        }
         let rects = extract_all_rectangles(width, height, distance, |x, y, d| d >= 0.0 && usable(x, y));
 
         // From here the work is in half cells, which is `scale /= 2`.
@@ -579,20 +658,22 @@ impl NavGraph {
         &self.nodes
     }
 
-    /// The area at a world point, or 0 (`_areasId.GetItem`).
-    fn area_at(&self, pos: Vec2) -> AreaId {
-        self.area_map.at(pos)
+    /// The area of `pos` for a search from or to it: its own, or for floor
+    /// the map's picture leaves out of navigation, the nearest one
+    /// ([`AreaMap::near`]).
+    fn search_area(&self, pos: Vec2) -> AreaId {
+        self.area_map.near(pos)
     }
 
     /// `IsLinkPossible(pos1, pos2)`: both in the same area.
     fn same_area(&self, a: Vec2, b: Vec2) -> bool {
-        let (id1, id2) = (self.area_at(a), self.area_at(b));
+        let (id1, id2) = (self.search_area(a), self.search_area(b));
         id1 == id2 && id1 != 0
     }
 
     /// `IsLinkPossible(pos, node)`: the node is in the area `pos` is in.
     fn in_area_of(&self, pos: Vec2, node: &NavNode) -> bool {
-        let id = self.area_at(pos);
+        let id = self.search_area(pos);
         id != 0 && node.areas.contains(&id)
     }
 
@@ -602,9 +683,12 @@ impl NavGraph {
     }
 
     /// `GetNearest`: the nodes of the area the point is in; `None` outside
-    /// every area.
+    /// every area. A point on floor that the map's picture leaves out of
+    /// navigation takes the nearest area over floor ([`NEAR_AREA_CELLS`]).
+    /// C# had `None` there, so a car never found a way from such a cell: the
+    /// player's start bay on Middleware is one.
     pub fn get_nearest(&self, pos: Vec2) -> Option<&[NodeId]> {
-        let id = self.area_at(pos);
+        let id = self.search_area(pos);
         if id > 0 {
             let list = self.areas[id].as_ref()?.list;
             Some(&self.lists[list])
@@ -817,7 +901,7 @@ impl NavGraph {
     /// Returns the points and the indices of the ones added, which the path
     /// makes gates ([`NavPath::with_gates`]).
     pub fn avoid_hazards(&self, points: Vec<Vec2>, room: f32) -> (Vec<Vec2>, Vec<usize>) {
-        if self.hazards.is_empty() || points.len() < 2 {
+        if (self.hazards.is_empty() && self.pushes.is_empty()) || points.len() < 2 {
             return (points, Vec::new());
         }
         let mut out = vec![points[0]];
@@ -836,25 +920,30 @@ impl NavGraph {
             return;
         }
         let along = (b - a).normalize_or_zero();
-        // The first hazard along the leg it passes too near.
-        let hit = self
+        // What the leg must keep clear of, as a middle and a clearance: the
+        // hazards, and the pads it crosses the wrong way.
+        let obstacles = self
             .hazards
             .iter()
-            .filter(|h| {
-                let clear = NavGraph::clearance(h, room);
-                distance_to_segment(h.at, a, b) < clear && h.at.distance(a) >= clear && h.at.distance(b) >= clear
-            })
-            .min_by(|x, y| (x.at - a).dot(along).total_cmp(&(y.at - a).dot(along)));
-        let Some(h) = hit else {
+            .map(|h| (h.at, NavGraph::clearance(h, room)))
+            .chain(self.pushes.iter().filter(|p| p.against(a, b, room)).map(|p| (p.center(), p.clearance(room))));
+        // The first one along the leg it passes too near.
+        let hit = obstacles
+            .filter(|&(at, clear)| distance_to_segment(at, a, b) < clear && at.distance(a) >= clear && at.distance(b) >= clear)
+            .min_by(|x, y| (x.0 - a).dot(along).total_cmp(&(y.0 - a).dot(along)));
+        let Some((at, clear)) = hit else {
             return;
         };
-        let clear = NavGraph::clearance(h, room);
-        let closest = closest_on_segment(h.at, a, b);
-        let side = (closest - h.at).try_normalize().unwrap_or(along.perp());
-        let safe = |p: Vec2| self.area_at(p) != 0 && self.hazards.iter().all(|o| o.at.distance(p) >= NavGraph::clearance(o, room));
+        let closest = closest_on_segment(at, a, b);
+        let side = (closest - at).try_normalize().unwrap_or(along.perp());
+        let safe = |p: Vec2| {
+            self.area_map.near(p) != 0
+                && self.hazards.iter().all(|o| o.at.distance(p) >= NavGraph::clearance(o, room))
+                && self.pushes.iter().all(|o| o.center().distance(p) >= o.clearance(room))
+        };
         let way = AVOID_REACH
             .iter()
-            .flat_map(|&k| [side, -side].map(|s| [h.at + (s - along) * clear * k, h.at + (s + along) * clear * k]))
+            .flat_map(|&k| [side, -side].map(|s| [at + (s - along) * clear * k, at + (s + along) * clear * k]))
             .find(|ps| ps.iter().all(|&p| safe(p)));
         let Some([w1, w2]) = way else {
             return;
