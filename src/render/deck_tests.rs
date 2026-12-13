@@ -195,3 +195,36 @@ fn illuminated_arch_and_pipe_bevels_face_the_play_camera() {
         assert!((b - a).cross(c - a).z >= -1e-6);
     }
 }
+
+#[test]
+fn full_width_floor_panels_do_not_expand_the_bounds_of_nearby_fittings() {
+    let mut mesh = MeshBuilder::default();
+    slab(&mut mesh, (0, 288, 0), 288, 1., &[]);
+    // Hardware at both triangle centres would share the floor's full
+    // bounds if it were grouped by centroid alone.
+    for x in [96., 192.] {
+        let origin = Vec3::new(x, -x, 1.);
+        for j in 0..4096 {
+            let p = origin + Vec3::Z * (j as f32 * 0.001);
+            mesh.quad_linear(
+                [p, p + Vec3::X, p + Vec3::X + Vec3::Y, p + Vec3::Y],
+                WHITE,
+                [foundry::METAL; 4],
+            );
+        }
+    }
+    let mut wide = 0;
+    for section in mesh.sections() {
+        let Some(VertexAttributeValues::Float32x3(p)) = section.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions")
+        };
+        let left = p.iter().map(|v| v[0]).fold(f32::INFINITY, f32::min);
+        let right = p.iter().map(|v| v[0]).fold(f32::NEG_INFINITY, f32::max);
+        if right - left > 1. {
+            assert!(p.iter().all(|v| v[2] < FLOOR_TOP));
+            wide += 1;
+        }
+    }
+    assert_eq!(wide, 1);
+}

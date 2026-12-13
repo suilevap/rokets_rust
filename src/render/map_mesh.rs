@@ -82,17 +82,21 @@ impl MeshBuilder {
         if self.positions.len() < 32_768 {
             return vec![self.build()];
         }
-        let mut regions = std::collections::BTreeMap::<(i32, i32), Vec<u32>>::new();
+        // A deck panel can span the entire map. Its bounds would keep
+        // unrelated hardware in view even when the camera is far away.
+        // Draw the few wide triangles together and cull the rest in
+        // regions about as wide as the camera's short side at rest.
+        const REGION: f32 = 16.;
+        const MAX_SPAN: f32 = 6.;
+        let mut regions = std::collections::BTreeMap::<Option<(i32, i32)>, Vec<u32>>::new();
         for tri in self.indices.chunks_exact(3) {
-            let centre = tri
-                .iter()
-                .map(|&i| Vec3::from(self.positions[i as usize]))
-                .sum::<Vec3>()
-                / 3.;
-            let key = (
-                (centre.x / 32.).floor() as i32,
-                (centre.y / 32.).floor() as i32,
-            );
+            let [a, b, c] =
+                [tri[0], tri[1], tri[2]].map(|i| Vec3::from(self.positions[i as usize]).truncate());
+            let span = a.max(b).max(c) - a.min(b).min(c);
+            let key = (span.max_element() <= MAX_SPAN).then(|| {
+                let centre = ((a + b + c) / (3. * REGION)).floor();
+                (centre.x as i32, centre.y as i32)
+            });
             regions.entry(key).or_default().extend_from_slice(tri);
         }
         let mut remap = vec![(usize::MAX, 0); self.positions.len()];

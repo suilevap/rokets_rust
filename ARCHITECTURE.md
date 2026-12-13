@@ -154,8 +154,10 @@ collectibles. Cyan marks active equipment and red warns of danger.
   part. Ceramic arches roll over the wall crest. Open half-pipes have
   flared feet, turned lips and recessed mouths. The socket determines
   the number of tubes that can fit across a bay. Loose cables lie beneath
-  the driving plane. Large decks are partitioned into 32-unit
-  regions for frustum culling. Bounds include entire triangles at a seam.
+  the driving plane. Large decks use 16-unit regions for frustum
+  culling. Bounds include entire triangles at a seam. Triangles spanning
+  more than six units horizontally or vertically on the map share a
+  separate batch so their bounds cannot keep distant fittings in view.
 
 ### Materials and effects
 
