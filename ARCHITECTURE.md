@@ -35,7 +35,7 @@ main
 | `menu` | The map menu (`GameState::Menu`), Bevy UI in `Update`: three scrolling lists (the campaign from `MapList.xml`, all maps from `Maps/AllMaps.txt`, which `tools/import_content.py` generates so the browser needs no directory listing), read by mouse, touch (tap, drag), keyboard and gamepad as `MenuAction` messages; a pick sets `CurrentMapName` and goes to `Loading`. The game opens in it when started with no map (`StartInMenu`, `menu::starts_in_menu`); `Esc` / Start / a touch "Menu" button open it from play. The third tab, Options, has one row per `OptionRow` (controls scheme, the smart options, music, language) that change `Settings` (Enter / tap / left-right). The lists, choice, option rows and tap-or-drag logic are plain data in `menu/model` (`tests/menu.rs`) | Level choice of `GlobalMap` (not ported) |
 | `settings` | `Settings` (serde, plain data) and the `Store` it is kept in: a JSON file in the platform config folder natively, `localStorage` in the browser; `SettingsPlugin` (added by `main` before the game, so `info::Language` is set from it) loads it at start, applies the command line's `Overrides` for the run (not saved), saves on change (a failing store only warns), and keeps `Settings::music` and the `Jukebox` (so `M`) in step. `ControlScheme::in_effect` is the one place that says whether the one-finger Smart scheme is on (`controls` and `assist` read it); `--controls` is an `Overrides` entry (`tests/settings.rs`) | `Settings.cs` (constants and statics, not persisted) |
 | `game` | States `Loading → Playing` (`Failed`; `Menu` for the map menu), `LoadedMap`, `MapEntity` (despawned on leaving a map), `ChangeMap` (restart / next) | `MapManager.SetMap` |
-| `render/map_mesh` | Floor of loose, tilted tiles, always below the ground plane, those next to a wall leaning on it (edge by the wall up, turned by the distance field's gradient × π/8); walls as blocks with fading faces and their light in the vertex colours (the baked multiplier times a fitted lift of the wall colour); tiles are lit by the light layer | `TilesMap.AddTiles2`, `Primitive3d`, `RenderSettings` "Mul_Add05" |
+| `render/map_mesh` | Continuous spans of ground with inlays below the play plane. The wall faces keep their baked vertex light, corner wedges and height gradient. The deck also carries raised mouldings traced along the outlines | `TilesMap.AddTiles2`, `Primitive3d`, `RenderSettings` "Mul_Add05" |
 | Wall colours (`render/map_mesh`) | The foundry material uses linear vertex colours from one ramp by absolute height. Light saturates before the face fade (the tone is a fitted curve in linear float: `light × (0.23 + 2.1 × colour^0.66)`, clamped to 1; the fade is the XNA 0.5 and 0.95 as linear factors 0.214 and 0.890); each side starts at the floor, including the hidden part behind a shorter neighbour. Equal-height corner wedges hide internal faces. The gradient approximates XNA in linear RGB, keeping height changes seamless | `Primitive3d.InitPositionWithLight`, `RenderSettings` "Mul_Add05" |
 | `render/wall_outline` | Black strips 3/32 units wide along height changes and wall feet, including the map boundary. Squares and corner wedges share mitered joins; feet straddle the edge with their inner half hidden by the wall. Each convex corner uses one upright quad ending at the higher adjacent surface. The shared `render/lines` material rotates its width towards the camera on the GPU; top/foot strips keep their flat miters. One static mesh; tops lifted, feet lowered and uprights offset towards the camera by 0.1/32 units | `Primitive3d.AddBorders`, `LinePrimitive` (`InitVertical`), `StaticLinesWidth` |
 | `render/lines` | Reusable unlit 3D ribbon renderer: `LineMeshBuilder` batches arbitrary segments with per-segment world width and optional fixed quads; `LineMaterial` controls colour/opacity and camera offset. Two triangles per segment, expanded on the GPU using the segment axis and current view. Independent of maps and the world up direction; see `cargo run --example lines` | Generalised from `LinePrimitive` |
@@ -120,22 +120,34 @@ main
 
 ## Foundry art direction
 
-The level grid, generation seed, light bake, wall heights and tile positions
-still come from the original pipeline above. The presentation differs from
-the C# reference in these places.
+The map grid, generation seed, light bake, wall heights, rectangle colliders
+and corner triangles still come from the original pipeline. The following
+visuals differ from the C# reference.
 
-- `render/foundry` assigns a plate by cell coordinates without consuming
-  random numbers. The 512 × 512 sRGB atlas has four 128-pixel plates per
-  row. Rows 0–1 are the deck, row 2 wall caps, row 3 upright faces. UVs
-  follow the mesh's corner order, including the alternate light diagonal
-  and triangular fillers. Keep a half-texel inset for linear sampling.
-- The opaque shader uses one texture sample, a view-dependent brushed
-  reflection and a glow mask from the bright green channel on walls.
-  The floor still receives the multiply pass. Only the uploaded ground
-  light and sprite tints get cool fill. Glass streaks and particle colour
-  gradients use the existing additive passes. The local car's beams and
-  tail lights share one depth-tested decal on the trail layer. These are
-  visual effects and do not affect visibility checks or cast new shadows.
+- `render/deck` merges runs of ground across rows, including the ground
+  below walls. Voids are still open. The loose floor tiles and their random
+  angles, depths, colours and gaps are gone. The distance field selects
+  roomy areas for circular inlays. Check the entire disc against walls,
+  wedges and voids before placing one. Floor meshes stay below the light pass.
+- `render/wall_outline` joins collinear contour segments and supplies the
+  paths for the deck gutters and elevated crown profiles. Quarter bends
+  are quadratic curves in the trim only. The upright faces and their thin
+  black contact lines remain on the original collision boundary.
+- `render/foundry` uses one 1024 × 768 atlas. The upper squares contain
+  scratched metal and a compass rose. The last 256 rows hold three long
+  strips for vertical faces, floor gutters and raised trim. See the bands
+  in `foundry.rs` and the matching pixel ranges in `foundry.wesl`.
+  Two oblique projections in world space break up repeats on the deck
+  and roofs. Faces share UVs across straight runs regardless of cell size.
+- `render/particles/accents` derives a second layer of light from live
+  particles, the local car's path and the camera. Dust, embers and sparks
+  share one additive batch with a limit of 256 extra quads. Smoke draws a
+  second curling wisp in its original batch. These effects use no gameplay
+  random numbers or physics bodies and take no slots in the simulation.
+- The ground light and sprite tints get cool fill. Glass streaks and
+  particle colour gradients use the existing additive passes. The local
+  car's beams and tail lights share one depth-tested decal on the trail
+  layer. They do not affect visibility checks or cast new shadows.
 - `render/art` maps selected content names to embedded 2× paintings. Keep
   the original aspect and logical size. Cars and sensors use those sizes
   to build their colliders. The art test checks each pair of PNG headers.

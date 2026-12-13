@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use super::lines::LineMeshBuilder;
+use super::{deck, lines::LineMeshBuilder, map_mesh::MeshBuilder};
 use crate::map::grid::MapGrid;
 use crate::units::PX_PER_UNIT;
 
@@ -83,6 +83,10 @@ fn miter(a: Vec2, b: Vec2) -> Vec2 {
 
 /// The outline of the map's walls as one static mesh, in world units.
 pub fn build_wall_outline(grid: &MapGrid, cell: f32) -> Mesh {
+    build(grid, cell, None)
+}
+
+pub(super) fn build(grid: &MapGrid, cell: f32, trim: Option<&mut MeshBuilder>) -> Mesh {
     let mut lines = Vec::new();
     // `TilesMap._height`: a wedge counts as a wall of its own height;
     // `GetWallH`: outside the image the neighbour's height is zero.
@@ -168,6 +172,10 @@ pub fn build_wall_outline(grid: &MapGrid, cell: f32) -> Mesh {
         })
         .collect();
 
+    if let Some(trim) = trim {
+        sweep(trim, &lines, &previous, &next, cell);
+    }
+
     let world = |p: Vec2| Vec2::new(p.x * cell, -p.y * cell);
     let offset = |v: Vec2| Vec2::new(v.x, -v.y) * HALF_WIDTH;
     let mut mesh = LineMeshBuilder::default();
@@ -198,4 +206,47 @@ pub fn build_wall_outline(grid: &MapGrid, cell: f32) -> Mesh {
         }
     }
     mesh.build()
+}
+
+/// Follow open ends first, then closed loops. Collapse straight sections
+/// before building any profiles. Only the ornamental strips round a turn.
+/// The actual face and black contact edge stay on the collision boundary.
+fn sweep(
+    mesh: &mut MeshBuilder,
+    lines: &[Line],
+    prev: &[Option<usize>],
+    next: &[Option<usize>],
+    cell: f32,
+) {
+    let mut visited = vec![false; lines.len()];
+    let starts = (0..lines.len()).filter(|&i| prev[i].is_none());
+    for first in starts.chain(0..lines.len()) {
+        if visited[first] {
+            continue;
+        }
+        let mut path = vec![lines[first].a];
+        let mut i = first;
+        loop {
+            visited[i] = true;
+            let line = &lines[i];
+            let following = next[i].filter(|&j| prev[j] == Some(i));
+            if following.is_none_or(|j| visited[j] || lines[j].direction() != line.direction()) {
+                path.push(line.b);
+            }
+            let Some(j) = following.filter(|&j| !visited[j]) else {
+                break;
+            };
+            i = j;
+        }
+        // A loop may have started in the middle of a straight.
+        if path.len() > 3 && path.first() == path.last() {
+            let n = path.len();
+            if (path[1] - path[0]).perp_dot(path[0] - path[n - 2]) == 0.0 {
+                path.remove(0);
+                *path.last_mut().unwrap() = path[0];
+            }
+        }
+        let line = &lines[first];
+        deck::moulding(mesh, &path, cell, line.z, line.foot);
+    }
 }

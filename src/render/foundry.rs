@@ -1,6 +1,6 @@
-//! Deck plates and bulkheads. The four rows of the atlas are two rows of
-//! floor, one of wall caps and one of vertical faces. A single material
-//! keeps the existing batches intact, including the triangular infill.
+//! A shared metal finish for the deck, bulkheads and inlaid brass.
+//! Project the base metals in world space and unwrap long strips in metres.
+//! The integer part of UV.y identifies the region of the atlas in foundry.wesl.
 use bevy::asset::{AssetPath, embedded_asset, embedded_path, load_embedded_asset};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
@@ -47,39 +47,16 @@ impl Material for Foundry {
     }
 }
 
-/// Choose the fittings by address. Never advance the map's tile RNG.
-fn variation(x: i32, y: i32) -> u32 {
-    let n = (x as u32).wrapping_mul(0x9e37_79b9) ^ (y as u32).wrapping_mul(0x85eb_ca6b);
-    (n ^ (n >> 16)).wrapping_mul(0x7feb_352d) >> 24
-}
+pub(super) const DECK: [[f32; 2]; 4] = [[0.0, -2.0]; 4];
+pub(super) const CAP: [[f32; 2]; 4] = [[0.0, -1.0]; 4];
+pub(super) const GUTTER: f32 = 2.0;
+pub(super) const CORNICE: f32 = 4.0;
+pub(super) const INLAY: f32 = 6.0;
 
-/// Corners TL, TR, BR, BL in map coordinates. Stay half a texel inside
-/// the plate so bilinear filtering cannot pick up the next fitting.
-fn plate(slot: u32, order: [usize; 4]) -> [[f32; 2]; 4] {
-    let origin = Vec2::new((slot % 4) as f32, (slot / 4) as f32) * 128.0;
-    let corners = [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y];
-    order.map(|i| ((origin + 0.5 + corners[i] * 127.0) / 512.0).to_array())
-}
-
-pub(super) fn deck(x: i32, y: i32) -> [[f32; 2]; 4] {
-    // Keep traffic lanes quiet. Occasional grilles, hatches and inlays.
-    let slot = match variation(x, y) % 20 {
-        n @ 3..=7 => n,
-        n => n % 3,
-    };
-    plate(slot, [3, 2, 1, 0])
-}
-
-pub(super) fn cap(x: i32, y: i32, order: [usize; 4]) -> [[f32; 2]; 4] {
-    let slot = match variation(x, y) % 16 {
-        0 => 10,
-        1..=3 => 11,
-        4..=7 => 9,
-        _ => 8,
-    };
-    plate(slot, order)
-}
-
-pub(super) fn face(x: i32, y: i32) -> [[f32; 2]; 4] {
-    plate(12 + variation(x, y) % 4, [3, 2, 1, 0])
+/// Project both endpoints on the wall tangent. Neighbouring faces share
+/// their texture coordinates even across changes in the light diagonal.
+pub(super) fn face(a: Vec2, b: Vec2) -> [[f32; 2]; 4] {
+    let axis = (b - a).normalize_or_zero() / 13.8;
+    let (u, v) = (a.dot(axis), b.dot(axis));
+    [[u, 1.0], [v, 1.0], [v, 0.0], [u, 0.0]]
 }

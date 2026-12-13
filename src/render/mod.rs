@@ -10,6 +10,7 @@ pub mod animate;
 pub(crate) mod art;
 pub mod camera;
 pub mod dark_corners;
+mod deck;
 pub mod dirty_lens;
 pub mod effect_canvas;
 mod foundry;
@@ -74,10 +75,10 @@ fn spawn_map_meshes(
     mut images: ResMut<Assets<Image>>,
     mut line_materials: ResMut<Assets<lines::LineMaterial>>,
 ) {
-    let (floor, walls) = map_mesh::build_map_meshes(&map);
+    let (floor, walls, outline) = map_mesh::build_level(&map);
     let material = plates.add(foundry::Foundry::new(&server));
     commands.spawn((
-        Name::new("Floor"),
+        Name::new("Deck and mouldings"),
         MapEntity,
         Mesh3d(meshes.add(floor)),
         MeshMaterial3d(material.clone()),
@@ -113,7 +114,7 @@ fn spawn_map_meshes(
     commands.spawn((
         Name::new("Wall outline"),
         MapEntity,
-        Mesh3d(meshes.add(wall_outline::build_wall_outline(&map.grid, map.cell.0))),
+        Mesh3d(meshes.add(outline)),
         MeshMaterial3d(line_materials.add(lines::LineMaterial {
             color: LinearRgba::BLACK,
             camera_offset: wall_outline::LIFT,

@@ -7,6 +7,8 @@
 //! [`Layer::GroundParticles`], the rest (smoke) on [`Layer::AirParticles`],
 //! additive ones (flashes) on [`Layer::Glow`], after everything.
 
+mod accents;
+
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
@@ -115,18 +117,20 @@ impl Plugin for ParticlesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Particles>()
             .init_resource::<FlashBoost>()
+            .init_resource::<accents::Accents>()
             .add_systems(Update, turn_flash)
             .add_systems(OnEnter(GameState::Playing), clear)
             .add_systems(
                 PostUpdate,
-                (step, draw)
+                (step, accents::prepare, draw)
                     .chain()
                     .run_if(in_state(GameState::Playing)),
             );
     }
 }
 
-fn clear(mut particles: ResMut<Particles>) {
+fn clear(mut particles: ResMut<Particles>, mut accents: ResMut<accents::Accents>) {
+    *accents = default();
     *particles = Particles::default();
 }
 
@@ -155,6 +159,8 @@ struct Quads {
 #[allow(clippy::too_many_arguments)]
 fn draw(
     mut commands: Commands,
+    mut accents: ResMut<accents::Accents>,
+    server: Res<AssetServer>,
     map: Res<LoadedMap>,
     particles: Res<Particles>,
     flash: Res<FlashBoost>,
@@ -164,6 +170,9 @@ fn draw(
     mut batches: Query<(&Batch, &Mesh3d, &mut Visibility)>,
 ) {
     let mut quads: HashMap<Key, Quads> = HashMap::new();
+    if !accents.quads.positions.is_empty() {
+        quads.insert((accents::TEXTURE, Layer::Glow, true), std::mem::take(&mut accents.quads));
+    }
     for p in particles.iter() {
         let Some(sprite) = map.sprites.get(p.style.texture) else {
             continue;
@@ -201,7 +210,30 @@ fn draw(
             linear.blue * light[2] * boost,
             a,
         ];
-        q.colors.extend([color; 4]);
+        if p.style.texture == "Particles/Smoke" {
+            // Entrain a softer, cooler eddy. Turn it independently as
+            // the primary puff expands and dissolves.
+            let t = (p.age / p.style.lifetime).clamp(0.0, 1.0);
+            let mut smoke = color;
+            smoke[3] *= 0.85;
+            q.colors.extend([smoke; 4]);
+            let rotation = Vec2::from_angle(1.8 * t + p.frame as f32 * 0.01);
+            let offset = Vec2::from_angle(p.direction).perp() * (half.y * 0.43 * rotation.y);
+            for corner in [-x - y, x - y, x + y, -x + y] {
+                let pos = centre + offset + rotation.rotate(corner) * (0.56 + t * 0.66);
+                q.positions.push(pos.extend(z).to_array());
+            }
+            q.uvs.extend_from_within(q.uvs.len() - 4..);
+            let wisp = [
+                color[0] * 0.55 + 0.038,
+                color[1] * 0.69 + 0.06,
+                color[2] * 0.8 + 0.08,
+                a * 0.49,
+            ];
+            q.colors.extend([wisp; 4]);
+        } else {
+            q.colors.extend([color; 4]);
+        }
     }
 
     // An empty batch is hidden rather than given an empty mesh.
@@ -219,7 +251,11 @@ fn draw(
                 }
             }
             None => {
-                let Some(sprite) = map.sprites.get(key.0) else {
+                let image = if key.0 == accents::TEXTURE {
+                    super::art::load(&server, accents::TEXTURE).0
+                } else if let Some(sprite) = map.sprites.get(key.0) {
+                    sprite.image.clone()
+                } else {
                     continue;
                 };
                 let mut batch = commands.spawn((
@@ -237,7 +273,7 @@ fn draw(
                     bevy::camera::visibility::NoFrustumCulling,
                 ));
                 let base = StandardMaterial {
-                    base_color_texture: Some(sprite.image.clone()),
+                    base_color_texture: Some(image),
                     ..default()
                 };
                 if key.2 {

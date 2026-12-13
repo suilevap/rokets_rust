@@ -24,6 +24,10 @@ macro_rules! paintings {
 }
 
 paintings! {
+    "Particles/Spark" => "art/glint.png",
+    "Particles/Smoke" => "art/vapour.png",
+    "Particles/Explosion" => "art/plume.png",
+    "Particles/firetrail" => "art/cinder.png",
     "Cars/SandBuggy/Base" => "art/dune.png",
     "Cars/SandBuggy/Body" => "art/dune-cab.png",
     "Cars/Buggy/Base" => "art/buggy.png",

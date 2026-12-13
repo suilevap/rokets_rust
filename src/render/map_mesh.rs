@@ -1,48 +1,24 @@
-//! The map's look: the floor of loose tiles and the solid walls.
-//!
-//! Intent (from `TilesMap.AddTiles2` and `Primitive3d`):
-//! - **The floor is tiles**, one per cell, each slightly smaller than its
-//!   cell and slightly tilted, so the background shows between them. Tiles
-//!   sink deeper and shrink more the further they are from walls; near a
-//!   wall they lean towards it. One in ten open spots gets a double tile;
-//!   one in twenty tiles drops deep and dark.
-//! - **Walls are blocks** as tall as their cell's alpha says, with faces
-//!   only where the neighbour is lower, darkening towards the floor; their
-//!   black outline is `render/wall_outline`.
-//! - **The floor stays under everything else**: however a tile tilts, it
-//!   is lowered until no corner rises above `layers::FLOOR_TOP`, below
-//!   every sprite layer, as the C# renderer kept the floor below them.
-//! - **Light**: floor tiles are unlit here; the light layer
-//!   (`render/light_layer`) multiplies them on screen. Walls take the
-//!   light in their vertex colours, the light times a lift of their own
-//!   colour (the "Mul_Add05" vertex light, `wall_light`).
-//!
-//! The foundry material shades the plates with linear vertex colours.
-//! Wall sides share one colour ramp by absolute height, so unequal wall
-//! heights do not give their common edge different gradients.
+//! Continuous deck and bulkheads. Same map and light inputs as
+//! `TilesMap.AddTiles2` and `Primitive3d`. Replace the loose, tilted tiles
+//! with a welded surface under the collision geometry. The raised border
+//! and inlaid floor ribbons use the very same contours as the outlines.
+//! Wall sides retain their original light ramp and corner wedge geometry.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use rand::rngs::SmallRng;
-use rand::{Rng, SeedableRng};
 use std::f32::consts::PI;
 
 use crate::game::LoadedMap;
 use crate::light::bake::LightMap;
 use crate::map::grid::MapGrid;
-use crate::render::{foundry, layers::FLOOR_TOP};
+use crate::render::{deck, foundry, wall_outline};
 use crate::units::from_cs_rotation;
 
 /// The void visible under the deck, also the foot of the outland.
 pub const BACKGROUND: [f32; 3] = [0.025, 0.059, 0.078];
 /// Reference height for the face fade in `Primitive3d.InitPositionWithLight`.
 const WALL_FADE_HEIGHT: f32 = 8.0;
-/// How far tiles sink, per C# depth unit (`DepthConst.FloorMaxDepthScale`):
-/// `amount × cell × 2 + 1` units below the walls' base, so in perspective
-/// the floor reads smaller than the cars and walls above it.
-const FLOOR_DEPTH_SCALE: f32 = 1.0;
-
 #[derive(Default)]
 pub(crate) struct MeshBuilder {
     positions: Vec<[f32; 3]>,
@@ -59,7 +35,12 @@ impl MeshBuilder {
         self.quad_linear(corners, colors.map(linear_color), [[0.0; 2]; 4]);
     }
 
-    fn quad_linear(&mut self, corners: [Vec3; 4], colors: [[f32; 4]; 4], uvs: [[f32; 2]; 4]) {
+    pub(super) fn quad_linear(
+        &mut self,
+        corners: [Vec3; 4],
+        colors: [[f32; 4]; 4],
+        uvs: [[f32; 2]; 4],
+    ) {
         self.uvs.extend(uvs);
         let n = (corners[1] - corners[0])
             .cross(corners[3] - corners[0])
@@ -74,6 +55,22 @@ impl MeshBuilder {
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
+    /// A section of an indexed strip. Only a new cross section is
+    /// uploaded at each bend, irrespective of the number of bevels.
+    pub(super) fn vertex(&mut self, p: Vec3, n: Vec3, uv: [f32; 2]) -> u32 {
+        let index = self.positions.len() as u32;
+        self.positions.push(p.to_array());
+        self.normals.push(n.to_array());
+        self.colors.push([1.0; 4]);
+        self.uvs.push(uv);
+        index
+    }
+
+    pub(super) fn connect(&mut self, a: u32, b: u32) {
+        self.indices
+            .extend_from_slice(&[a, b, b + 1, a, b + 1, a + 1]);
+    }
+
     pub(crate) fn build(self) -> Mesh {
         Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -85,14 +82,6 @@ impl MeshBuilder {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
         .with_inserted_indices(Indices::U32(self.indices))
     }
-}
-
-pub(crate) fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
 }
 
 /// The wall tone's curve: `WALL_TONE_BASE + WALL_TONE_SLOPE × colour ^
@@ -148,109 +137,22 @@ fn wall_side_color(lit: [f32; 3], height: f32) -> [f32; 4] {
     [lit[0] * fade, lit[1] * fade, lit[2] * fade, 1.0]
 }
 
-/// Builds the floor and wall meshes of a loaded map.
+/// The two opaque batches. Geometry such as the cornice and inlays
+/// shares the deck batch so no entities or draw calls are needed per room.
 pub fn build_map_meshes(map: &LoadedMap) -> (Mesh, Mesh) {
-    let mut rng = SmallRng::seed_from_u64(
-        map.data
-            .name
-            .bytes()
-            .fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64)),
-    );
-    let floor = build_floor(&map.grid, map.cell.0, &mut rng);
-    let walls = build_walls(&map.grid, &map.light, map.cell.0);
-    (floor, walls)
+    let (deck, walls, _) = build_level(map);
+    (deck, walls)
 }
 
-fn build_floor(grid: &MapGrid, cell: f32, rng: &mut SmallRng) -> Mesh {
-    let mut mb = MeshBuilder::default();
-    let mut done = vec![false; (grid.width + 1) * (grid.height + 1)];
-    let idx = |x: usize, y: usize| y * (grid.width + 1) + x;
-    // `MapManager.GetDistanceFieldValue` in cells: the chamfer distance of
-    // the cell, 0 on the map's outer two rings.
-    let chamfer = grid.chamfer_distance();
-    let (w, h) = (grid.width as i32, grid.height as i32);
-    let field = |x: i32, y: i32| {
-        if x <= 0 || y <= 0 || x >= w - 2 || y >= h - 2 {
-            0.0
-        } else {
-            chamfer[(y * w + x) as usize]
-        }
-    };
-    for y in 0..grid.height {
-        for x in 0..grid.width {
-            let (xi, yi) = (x as i32, y as i32);
-            if !grid.is_floor(xi, yi) || done[idx(x, y)] {
-                continue;
-            }
-            done[idx(x, y)] = true;
-            // `amount = clamp(d / (512·cell/96))` with `d` in cells × cell
-            // size; the cell size cancels: tiles far from walls shrink and
-            // sink most.
-            let d = field(xi, yi);
-            let amount = (d * 96.0 / 512.0).clamp(0.2, 1.0);
-            let mut center = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-            let mut size = 1.0;
-            let big = grid.is_floor(xi + 1, yi + 1)
-                && grid.is_floor(xi + 1, yi)
-                && grid.is_floor(xi, yi + 1)
-                && field(xi + 1, yi + 1) > 0.0
-                && !done[idx(x + 1, y)]
-                && !done[idx(x, y + 1)]
-                && !done[idx(x + 1, y + 1)]
-                && rng.random_bool(0.1);
-            if big {
-                for (dx, dy) in [(1, 0), (0, 1), (1, 1)] {
-                    done[idx(x + dx, y + dy)] = true;
-                }
-                size = 2.0;
-                center += Vec2::splat(0.5);
-            }
-            let cell_color = grid.cell(xi, yi).expect("in map").color;
-            // The map paints the enamel over a neutral nickel substrate.
-            let nickel = [0.91, 0.96, 0.98];
-            let mut color = if cell_color.a < 10 {
-                nickel
-            } else {
-                let [r, g, b, a] = cell_color.to_f32();
-                lerp3(nickel, [r, g, b], a * 0.65)
-            };
-            // Depth below the walls' base, in world units.
-            let mut depth = (amount * cell * 2.0 + 1.0) * FLOOR_DEPTH_SCALE;
-            if rng.random_bool(0.05) {
-                depth = rng.random_range(4.0..16.0) * FLOOR_DEPTH_SCALE;
-                let alpha = rng.random_range(0.5..0.7);
-                color = lerp3(BACKGROUND, color, alpha);
-            }
-            let half = (size - amount * size / 4.0) / 2.0;
-            let mut rot = from_cs_rotation(
-                PI / 16.0 * (0.5 - rng.random::<f32>()),
-                PI / 16.0 * (0.5 - rng.random::<f32>()),
-                PI / 32.0 * (0.5 - rng.random::<f32>()),
-            );
-            // `GetGradientDistancefieldValue` is zero on the outer rings too.
-            if !big && d < 2.0 && d > 0.0 {
-                rot = wall_lean(&chamfer, grid.width, xi, yi) * rot;
-            }
-            let world_center = Vec3::new(center.x * cell, -center.y * cell, -depth);
-            let corners_local = [
-                Vec3::new(-half, -half, 0.0),
-                Vec3::new(half, -half, 0.0),
-                Vec3::new(half, half, 0.0),
-                Vec3::new(-half, half, 0.0),
-            ];
-            let mut corners = corners_local.map(|c| world_center + rot * (c * cell));
-            let top = corners.iter().map(|c| c.z).fold(f32::MIN, f32::max);
-            if top > FLOOR_TOP {
-                for c in &mut corners {
-                    c.z -= top - FLOOR_TOP;
-                }
-            }
-            mb.quad_linear(corners, [linear_color(color); 4], foundry::deck(xi, yi));
-        }
-    }
-    mb.build()
+pub(super) fn build_level(map: &LoadedMap) -> (Mesh, Mesh, Mesh) {
+    let cell = map.cell.0;
+    let mut surface = deck::surface(&map.grid, cell);
+    let outline = wall_outline::build(&map.grid, cell, Some(&mut surface));
+    let walls = build_walls(&map.grid, &map.light, cell);
+    (surface.build(), walls, outline)
 }
 
+/// Original reference for the slope of a loose tile (kept for callers).
 /// `TilesMap`: a tile next to a wall is turned by the distance field's
 /// gradient (cells per cell, not normalised) × π/8, so its edge by the
 /// wall rises and it slopes down away from it, like a plate leaning on
@@ -300,7 +202,7 @@ fn build_walls(grid: &MapGrid, light: &LightMap, cell: f32) -> Mesh {
             mb.quad_linear(
                 order.map(|i| to3(cells[i], h)),
                 order.map(|i| [lit[i][0], lit[i][1], lit[i][2], 1.0]),
-                foundry::cap(x, y, order),
+                foundry::CAP,
             );
 
             // Faces: up (y-1), right, down, left, with the two top corners
@@ -334,7 +236,7 @@ fn build_walls(grid: &MapGrid, light: &LightMap, cell: f32) -> Mesh {
                         wall_side_color(lit[a], h),
                         wall_side_color(lit[b], h),
                     ],
-                    foundry::face(x, y),
+                    foundry::face(pb * cell, pa * cell),
                 );
             }
         }
@@ -371,7 +273,7 @@ fn build_walls(grid: &MapGrid, light: &LightMap, cell: f32) -> Mesh {
             mb.quad_linear(
                 tri,
                 [a, c, bb, bb].map(|i| [lit[i][0], lit[i][1], lit[i][2], 1.0]),
-                foundry::cap(x, y, [a, c, bb, bb]),
+                foundry::CAP,
             );
             // The diagonal face from c to a, facing the open corner.
             mb.quad_linear(
@@ -387,7 +289,7 @@ fn build_walls(grid: &MapGrid, light: &LightMap, cell: f32) -> Mesh {
                     wall_side_color(lit[c], h),
                     wall_side_color(lit[a], h),
                 ],
-                foundry::face(x, y),
+                foundry::face(corners[a] * cell, corners[c] * cell),
             );
         }
     }
