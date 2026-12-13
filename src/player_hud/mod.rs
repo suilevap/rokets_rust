@@ -61,7 +61,7 @@ use bevy::window::PrimaryWindow;
 use avian2d::prelude::{Physics, PhysicsTime};
 
 use crate::actions::Respawned;
-use crate::assets::sprite_path;
+use crate::render::art;
 use crate::car::shield::Shield;
 use crate::control_highlight::triangle;
 use crate::controls::{ActiveScheme, LocalPlayer, NoInput};
@@ -103,7 +103,7 @@ impl Plugin for PlayerHudPlugin {
 
 fn load(mut sprites: ResMut<HudSprites>, server: Res<AssetServer>) {
     for name in model::SPRITES {
-        sprites.0.insert(name, server.load(sprite_path(name)));
+        sprites.0.insert(name, server.load(art::path(name)));
     }
 }
 
@@ -141,7 +141,7 @@ fn draw(
         let Some(image) = images.get(handle) else {
             return;
         };
-        sizes.insert(*name, image.size_f32());
+        sizes.insert(*name, image.size_f32() / art::density(name));
     }
     let size = |name: &str| sizes.get(name).copied().unwrap_or(Vec2::ONE);
 
@@ -217,7 +217,13 @@ fn draw(
         {
             image.image = handle.clone();
         }
-        image.color = Color::srgba(item.color[0], item.color[1], item.color[2], item.color[3]);
+        // Warm instrument glass. Leave damage, heal and shield colours intact.
+        let [r, g, b, a] = item.color;
+        image.color = if r == g && g == b {
+            Color::srgba(r, g * 0.90, b * 0.70, a)
+        } else {
+            Color::srgba(r, g, b, a)
+        };
         transform.rotation = Rot2::radians(item.rotation);
         *visibility = Visibility::Inherited;
     }

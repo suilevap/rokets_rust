@@ -95,7 +95,7 @@ struct Pending {
     image: Option<Handle<Image>>,
     /// The lamp sprite the light is baked with (`Particles/flash2`).
     flash: Handle<Image>,
-    sprites: Vec<(String, Handle<Image>)>,
+    sprites: Vec<(String, Handle<Image>, f32)>,
 }
 
 
@@ -275,8 +275,8 @@ fn poll_loading(
                     pending.image = Some(load_cpu_image(&server, assets::sprite_path(image)));
                 }
                 for name in sprites_for(&p.0, &p.1, &registry) {
-                    let handle = server.load(assets::sprite_path(&name));
-                    pending.sprites.push((name, handle));
+                    let (handle, density) = crate::render::art::load(&server, &name);
+                    pending.sprites.push((name, handle, density));
                 }
                 pending.parsed = Some(p);
             }
@@ -316,13 +316,13 @@ fn poll_loading(
     };
 
     let mut sprites = SpriteSet::default();
-    for (name, handle) in &pending.sprites {
+    for (name, handle, density) in &pending.sprites {
         match images.get(handle) {
             Some(image) => sprites.insert(
                 name,
                 SpriteInfo {
                     image: handle.clone(),
-                    size: image.size().as_vec2(),
+                    size: image.size().as_vec2() / *density,
                 },
             ),
             None => match server.get_load_state(handle) {

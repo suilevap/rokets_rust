@@ -113,7 +113,10 @@ fn tint_sprites(
     for (tint, transform, material) in &sprites {
         let [r, g, b, a] = tint.color;
         let l = if tint.lit {
-            map.light_at(transform.translation().truncate())
+            // Reflected light keeps silhouettes legible in the low ambient
+            // corridors. Preserve lamp colours, tint pulses and damage fades.
+            let [r, g, b] = map.light_at(transform.translation().truncate());
+            [0.23 + r * 0.82, 0.30 + g * 0.76, 0.33 + b * 0.69]
         } else {
             [1.0; 3]
         };

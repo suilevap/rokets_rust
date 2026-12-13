@@ -66,7 +66,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::actions::ControlHighlight;
-use crate::assets::sprite_path;
+use crate::render::art;
 use crate::controls::{ActiveScheme, FireTouch, GadgetTouch, LocalPlayer, NoInput, TouchStick};
 use crate::gadget::Magnet;
 use crate::gadget::accelerator::Accelerator;
@@ -281,7 +281,7 @@ impl Plugin for ControlHighlightPlugin {
 
 fn load(mut sprites: ResMut<HintSprites>, server: Res<AssetServer>) {
     for name in ALL {
-        sprites.0.push((name, server.load(sprite_path(name))));
+        sprites.0.push((name, server.load(art::path(name))));
     }
 }
 
@@ -327,7 +327,7 @@ fn wanted(
     // Every picture must have loaded to be measured.
     let mut sizes = std::collections::HashMap::new();
     for (name, handle) in &sprites.0 {
-        sizes.insert(*name, images.get(handle)?.size_f32());
+        sizes.insert(*name, images.get(handle)?.size_f32() / art::density(name));
     }
     let size = |name: &str| sizes.get(name).copied().unwrap_or(Vec2::ONE);
     Some(hints(&situation, size).into_iter().map(|h| { let own = size(h.sprite); (h, own) }).collect())

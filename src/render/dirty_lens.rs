@@ -397,8 +397,8 @@ fn spawn_lens(
     let glass: Handle<Image> = server
         .load_builder()
         .with_settings(|s: &mut ImageLoaderSettings| s.is_srgb = false)
-        .load("Sprites/DirtyGlass.png");
-    let blob: Handle<Image> = server.load("Sprites/Particles/flash2.png");
+        .load(super::art::path("DirtyGlass"));
+    let blob: Handle<Image> = server.load(super::art::path("Particles/flash2"));
     let quad = meshes.add(Rectangle::new(1.0, 1.0));
     commands.insert_resource(LensAssets {
         quad: quad.clone(),

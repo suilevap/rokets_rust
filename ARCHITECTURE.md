@@ -35,8 +35,8 @@ main
 | `menu` | The map menu (`GameState::Menu`), Bevy UI in `Update`: three scrolling lists (the campaign from `MapList.xml`, all maps from `Maps/AllMaps.txt`, which `tools/import_content.py` generates so the browser needs no directory listing), read by mouse, touch (tap, drag), keyboard and gamepad as `MenuAction` messages; a pick sets `CurrentMapName` and goes to `Loading`. The game opens in it when started with no map (`StartInMenu`, `menu::starts_in_menu`); `Esc` / Start / a touch "Menu" button open it from play. The third tab, Options, has one row per `OptionRow` (controls scheme, the smart options, music, language) that change `Settings` (Enter / tap / left-right). The lists, choice, option rows and tap-or-drag logic are plain data in `menu/model` (`tests/menu.rs`) | Level choice of `GlobalMap` (not ported) |
 | `settings` | `Settings` (serde, plain data) and the `Store` it is kept in: a JSON file in the platform config folder natively, `localStorage` in the browser; `SettingsPlugin` (added by `main` before the game, so `info::Language` is set from it) loads it at start, applies the command line's `Overrides` for the run (not saved), saves on change (a failing store only warns), and keeps `Settings::music` and the `Jukebox` (so `M`) in step. `ControlScheme::in_effect` is the one place that says whether the one-finger Smart scheme is on (`controls` and `assist` read it); `--controls` is an `Overrides` entry (`tests/settings.rs`) | `Settings.cs` (constants and statics, not persisted) |
 | `game` | States `Loading → Playing` (`Failed`; `Menu` for the map menu), `LoadedMap`, `MapEntity` (despawned on leaving a map), `ChangeMap` (restart / next) | `MapManager.SetMap` |
-| `render/map_mesh` | Floor of loose, tilted tiles, always below the ground plane, those next to a wall leaning on it (edge by the wall up, turned by the distance field's gradient × π/8); walls as blocks with fading faces and their light in the vertex colours (the baked multiplier times a fitted lift of the wall colour); tiles are lit by the light layer | `TilesMap.AddTiles2`, `Primitive3d`, `RenderSettings` "Mul_Add05" |
-| Wall colours (`render/map_mesh`) | The standard unlit material uses linear vertex colours from one ramp by absolute height. Light saturates before the face fade (the tone is a fitted curve in linear float: `light × (0.23 + 2.1 × colour^0.66)`, clamped to 1; the fade is the XNA 0.5 and 0.95 as linear factors 0.214 and 0.890); each side starts at the floor, including the hidden part behind a shorter neighbour. Equal-height corner wedges hide internal faces. The gradient approximates XNA in linear RGB, keeping height changes seamless | `Primitive3d.InitPositionWithLight`, `RenderSettings` "Mul_Add05" |
+| `render/map_mesh` | Continuous spans of ground and recessed acoustic diaphragms below the play plane. The wall faces keep their baked vertex light, corner wedges and height gradient. The deck carries the connected mesh modules described below | `TilesMap.AddTiles2`, `Primitive3d`, `RenderSettings` "Mul_Add05" |
+| Wall colours (`render/map_mesh`) | The foundry material uses linear vertex colours from one ramp by absolute height. Light saturates before the face fade (the tone is a fitted curve in linear float: `light × (0.23 + 2.1 × colour^0.66)`, clamped to 1; the fade is the XNA 0.5 and 0.95 as linear factors 0.214 and 0.890); each side starts at the floor, including the hidden part behind a shorter neighbour. Equal-height corner wedges hide internal faces. The gradient approximates XNA in linear RGB, keeping height changes seamless | `Primitive3d.InitPositionWithLight`, `RenderSettings` "Mul_Add05" |
 | `render/wall_outline` | Black strips 3/32 units wide along height changes and wall feet, including the map boundary. Squares and corner wedges share mitered joins; feet straddle the edge with their inner half hidden by the wall. Each convex corner uses one upright quad ending at the higher adjacent surface. The shared `render/lines` material rotates its width towards the camera on the GPU; top/foot strips keep their flat miters. One static mesh; tops lifted, feet lowered and uprights offset towards the camera by 0.1/32 units | `Primitive3d.AddBorders`, `LinePrimitive` (`InitVertical`), `StaticLinesWidth` |
 | `render/lines` | Reusable unlit 3D ribbon renderer: `LineMeshBuilder` batches arbitrary segments with per-segment world width and optional fixed quads; `LineMaterial` controls colour/opacity and camera offset. Two triangles per segment, expanded on the GPU using the segment axis and current view. Independent of maps and the world up direction; see `cargo run --example lines` | Generalised from `LinePrimitive` |
 | `render/additive_light` | The additive (HDR) light of lamps with an `AdditiveRate`, laid over the map with an additive blend and no depth test (over walls and cars, as C#); shown by `rate²` (boosted ×2 for Bevy's linear blending against XNA's sRGB sums) where `rate` eases (0.75/s) towards `1 − min(v / 0.2, 1)`, `v` the additive light where the camera looks: the eye adapting to the dark. A standard unlit material whose extension only turns off the depth test | `LightManager` (`IgnoreDepthWorldAdditive`), `HdrHelper` |
@@ -113,10 +113,91 @@ main
 | `render/spin` | `Spin`: turns on the spot | `Coin` |
 | `animation` | Animation as plain data: `Wave` (sawtooth / triangle phase over game time), `ColorTrack` (colour keyframes, stepped or blended), `Pulse` (one-shot blend). Unit-tested | `PhaseHelper`, `PeriodicUpdate.RemainPart` |
 | `render/animate` | `TintLoop` (a colour track on a wave, per sprite) and `TintPulse` (a one-shot blend over an entity's sprites); game time pauses and slows with the game, and loops on the same wave stay in step | `PhaseHelper` users |
-| `hud` | Debug text, `R` / `N` keys | — |
+| `hud` | Map and gear strip with optional F3 diagnostics, `R` / `N` keys | — |
 | `player_hud` | What the player sees all level, Bevy UI in `Update`: the health cells (damage trail, heal fade, shimmer), the shield's thin cells, the gadget's and weapon's icons beside them (not on touch) and the lives battery when a life is spent (`game_mode::LifeSpent`); `model` is the layout as plain data (tested). The energy bar under the cells is `weapon::view`'s. No hot-seat offsets, no score | `PlayerCarControlBase.DrawUI`, `ParticleSystemManager.ShowEnergy` |
 | `script` | `--drive`: scripted stick input and a logged path, and `--trace`: other entities' paths (and health), for comparing driving with the C# game (`tools/compare.py`, against its `/drive` and `/trace`) | `DriveCommand`, `ScriptedCarControl` (debug only, added for this) |
 | `autoplay`, `ai/planner` | `--autoplay` (step 7 of `docs/plans/AI_COMPOSITION.md`): the AI player plays a map by itself and the run ends with one stdout line, `AUTOPLAY map=… result=won\|lost\|timeout\|error secs=… deaths=… objectives=collected/total`, then exits (no window needed to look at it: it runs under `xvfb`; `tools/autoplay_campaign.py` runs the campaign and writes a markdown table). `main` turns the option into the `Autoplay` and `Planner` resources, the Smart scheme (so the car has its brain and the fire reflex) and the music off; `--autoplay-secs N` is the game-time limit, `--autoplay-fast` runs the game four times faster than the clock. `autoplay.rs` watches: won when `LevelEnd` shows "Level complete" (or `ChangeMap::Next`), lost on `ChangeMap::Restart` (the car out of lives, or the map's own `RestartMap`), timeout, error when the map fails to load; the pure `verdict` and `report` are tested. `ai/planner.rs`: the `Planner` resource turns the planner on; `plan_orders` (`FixedUpdate`, before `OrderSystems`) picks a goal (the pure `choose` / `plan`: the nearest gear within 30 units of path, else the nearest finish area, else the nearest far gear; paths and reachability from `Navigation`, only the six nearest gears asked) and gives the player's car one `OrderKind::Move`, `RemoveOnTry`, `OrderSource::Planner` (lowest priority: a tap of the player's suspends it and it resumes after; the planner gives nothing while a player's order is first); it re-plans when the order ends (`OrderEnded`) and every 3 s, and gives a goal up after three failed tries. The finish areas are the map's triggers the player alone sets off whose actions reach `NextMap` through named actions and sequences (`winning_triggers`, made into `WinZones` on entering a map; `Triggers::is_armed` says whether one is still live). `tests/ai_planner.rs` | none (new) |
+
+## The abandoned acoustic station
+
+The player drives through a resonator array long after an unexplained
+shutdown. Banks of pumps still run beneath the mill stacks. Electric
+arcs jump between ceramic insulators above severed cables. Ivory and amber pick out the car and
+collectibles. Cyan marks active equipment and red warns of danger.
+
+### Geometry
+
+- Map generation, lighting inputs, wall heights, rectangular colliders
+  and corner triangles still come from the original pipeline. The renderer
+  reads that result once. Its meshes never feed back into physics or AI.
+  A Z scale of 0.19 turns the original wall shell and its outline into
+  foundations. The buildings above them vary in height independently.
+  Both the grid for lighting and the contact edges retain their old XY
+  coordinates.
+- `render/deck` merges runs of ground, keeping the voids. Circular speaker
+  diaphragms replace the old compass inlays. A distance field selects
+  open rooms, then a second check rejects discs touching a wedge, wall or
+  void. The deck splits only where it crosses a speaker well. The lowered
+  backing covers the same ground. Its corners sit under the speaker rim.
+- `render/diaphragm` revolves a section through the cone, suspension,
+  collar and domed cap. Six ceramic shoes and inset lights fit around
+  the opening. The entire assembly stays beneath the driving plane.
+- `render/wall_outline` joins collinear edges, including diagonal faces.
+  `render/deck` rounds the trim around these contours with quadratic curves.
+  Wall bases and the outline itself stay at the contact edges.
+- `render/wave` runs **wave function collapse** along each contour. An
+  irregularly spaced bay starts with nine candidates, one for each ordered
+  pair of sealed, single-pipe and twin-pipe sockets. Elbows have three
+  through profiles. Open runs have sealed ends. Closed runs wrap around.
+  The solver chooses a site with the fewest candidates, makes a weighted
+  choice, then propagates constraints in both directions until stable.
+  Local seeds leave gameplay randomness alone. Every pair of sockets can
+  be joined, even when neighbours collapse first.
+- `render/resonator` lofts the selected sections into shared meshes with
+  matching cross sections at the joins. Height, flare and material vary by
+  part. Ceramic arches roll over the plinth. Loose cables lie beneath
+  the driving plane. An integral number of pulses runs along each
+  floor conduit so the current crosses the closing seam smoothly.
+- `render/factory` uses the socket pair and space behind each facade
+  to place mills, pump banks, cooling fans and electrical substations.
+  Narrow dividers share their depth between opposing buildings. Stacks,
+  chamfered setbacks and inset galleries give each roof its silhouette.
+  The speaker wells house slow impellers with eight curved blades.
+- Large decks use 16-unit regions for frustum culling. Bounds include
+  entire triangles at a seam and the full travel of blades, piston heads
+  and arcs, even when one moving part spans regions. Triangles spanning
+  more than six units horizontally or vertically on the map share a
+  separate batch so their bounds cannot keep distant fittings in view.
+
+### Materials and effects
+
+- `render/foundry` shades the geometry with vertex colours and normals.
+  The level material uses no textures. UV.y selects the surface and
+  carries the phase of each speaker. UV.x holds the normalised radius
+  for the travelling pressure wave. A broad reflection crosses the blue
+  enamel, leaving the track clear of pattern and wear.
+- Moving hardware shares these opaque draw calls. Vertex alpha identifies
+  the motion. UVs encode the arm from a shaft, the phase and travel of a
+  piston, or the position and phase of a discharge. The vertex shader
+  rotates the blades and their normals, offsets the pistons and bends
+  electrical ribbons between fixed terminals. Each ribbon clips out
+  between bursts. No per-frame mesh updates are needed.
+- `render/particles/accents` derives sparks, drifting dust, embers and
+  expanding shock fronts from the existing events and motion. These share
+  one additive batch limited to 256 extra quads. Smoke has a second curling
+  wisp. The visuals consume no simulation slots or gameplay random numbers.
+- Glass streaks, lens halos, frost and snow use the original effect passes.
+  Headlight cones and tail lights share one depth-tested decal. WebGL uses
+  single-sample targets for high-density screens.
+- `render/art` maps world and interface pictures to embedded double-resolution
+  artwork. Game dimensions and UI placement use logical pixels. Atlas frame
+  rectangles use physical texels. The art tests check coverage and the two
+  dimensions of every replacement. Imported maps, masks for the light bake,
+  the white pixel and gradient lookups keep their original data.
+- The menu backdrop was generated for this
+  project. The vehicle, prop, effects and interface sprites use original
+  procedural artwork. The images live alongside the renderer and menu so
+  content imports leave them intact.
 
 ## Conventions
 

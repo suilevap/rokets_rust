@@ -387,7 +387,10 @@ pub fn show_pool<'a>(
             image.image = sprite.image.clone();
         }
         let f = (p.frame % frames as u32) as f32;
-        image.rect = p.style.random_frame.then(|| Rect::new(f * frame.x, 0.0, (f + 1.0) * frame.x, frame.y));
+        image.rect = p.style.random_frame.then(|| {
+            let texels = frame * super::art::density(p.style.texture);
+            Rect::new(f * texels.x, 0.0, (f + 1.0) * texels.x, texels.y)
+        });
         image.color = Color::srgba(1.0, 1.0, 1.0, blend_alpha(p.state.color[3], MIDDLING_PICTURE));
         // The node sits in the canvas's corner; its middle goes to the
         // particle (rotation and scale are about the middle).

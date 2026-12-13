@@ -3,7 +3,7 @@
 //! No C# menu is ported here. The C# game chose a level on its `GlobalMap`
 //! (a world map of level pictures, `GameModeSinglePlayer`, `LevelSelect`
 //! ideas: `MapList.xml`'s order, a screen of pictures per level, progress
-//! stars). This is the plain list the port needs to try its maps, in the
+//! stars). This is a station board for the port's maps, in the
 //! game's own font (`Pixar Two`, the Title font's size) and texts: a map's
 //! name is the text under its key when the game's texts have one
 //! (`Middleware` is "Entry Point"), and its file name otherwise.
@@ -47,6 +47,7 @@
 
 pub mod model;
 
+use bevy::asset::{embedded_asset, load_embedded_asset};
 use bevy::ecs::schedule::SystemCondition;
 use bevy::input::gamepad::{Gamepad, GamepadButton};
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
@@ -86,11 +87,13 @@ const WHEEL_LINE: f32 = 48.0;
 /// Rows a page key moves by.
 const PAGE: i32 = 8;
 
-const BACKGROUND: Color = Color::srgb(0.07, 0.08, 0.11);
-const TAB_IDLE: Color = Color::srgb(0.16, 0.18, 0.24);
-const ROW_IDLE: Color = Color::srgb(0.12, 0.14, 0.19);
-const ACCENT: Color = Color::srgb(0.82, 0.5, 0.08);
-const DIM: Color = Color::srgb(0.62, 0.66, 0.74);
+const BACKGROUND: Color = Color::srgb(0.02, 0.07, 0.09);
+const TAB_IDLE: Color = Color::srgba(0.029, 0.067, 0.081, 0.91);
+const ROW_IDLE: Color = Color::srgba(0.023, 0.06, 0.08, 0.84);
+const ACCENT: Color = Color::srgba(0.045, 0.275, 0.28, 0.91);
+const DIM: Color = Color::srgb(0.62, 0.80, 0.77);
+const BRASS: Color = Color::srgb(1.0, 0.72, 0.41);
+const TRIM: Color = Color::srgb(0.32, 0.41, 0.38);
 
 /// The touch screen's way into the menu while playing: a button at the top
 /// left, in logical pixels.
@@ -167,6 +170,10 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
+        if app.world().contains_resource::<AssetServer>() {
+            embedded_asset!(app, "chamber.png");
+            embedded_asset!(app, "wordmark.png");
+        }
         app.add_message::<MenuAction>()
             .init_resource::<Reveal>()
             .init_resource::<Settings>()
@@ -231,6 +238,7 @@ fn text_font(font: &GameFont, size: f32) -> TextFont {
 /// Puts the menu on screen once its lists are known.
 #[allow(clippy::too_many_arguments)]
 fn spawn_menu(
+    server: Option<Res<AssetServer>>,
     mut commands: Commands,
     ui: Option<Res<MenuUi>>,
     mut model: ResMut<MenuModel>,
@@ -265,10 +273,29 @@ fn spawn_menu(
             GlobalZIndex(1000),
         ))
         .id();
+    if let Some(server) = server.as_deref() {
+        let chamber = commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                // Cover the viewport without squeezing the horn on phones.
+                min_width: Val::Vh(160.0),
+                aspect_ratio: Some(1.6),
+                align_self: AlignSelf::Center,
+                ..default()
+            },
+            ImageNode {
+                image: load_embedded_asset!(server, "chamber.png"),
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            },
+        )).id();
+        commands.entity(root).add_child(chamber);
+    }
     let column = commands
         .spawn(Node {
             width: Val::Percent(100.0),
-            max_width: Val::Px(760.0),
+            max_width: Val::Px(640.0),
             height: Val::Percent(100.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(8.0),
@@ -276,10 +303,24 @@ fn spawn_menu(
         })
         .id();
     commands.entity(root).add_child(column);
-    let title = commands
-        .spawn((Text::new("TileRider"), text_font(&font, 40.0), TextColor(Color::WHITE)))
-        .id();
-    commands.entity(column).add_child(title);
+    if let Some(server) = server.as_deref() {
+        let title = commands.spawn((
+            Node {
+                width: Val::Percent(100.0),
+                max_width: Val::Px(560.0),
+                align_self: AlignSelf::Center,
+                aspect_ratio: Some(840.0 / 102.0),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            ImageNode {
+                image: load_embedded_asset!(server, "wordmark.png"),
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            },
+        )).id();
+        commands.entity(column).add_child(title);
+    }
 
     let tabs = commands
         .spawn(Node { column_gap: Val::Px(8.0), width: Val::Percent(100.0), ..default() })
@@ -293,12 +334,14 @@ fn spawn_menu(
                     flex_grow: 1.0,
                     flex_basis: Val::Px(0.0),
                     height: Val::Px(TAB_HEIGHT),
+                    border: UiRect::bottom(Val::Px(3.0)),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
                     ..default()
                 },
                 BackgroundColor(TAB_IDLE),
-                children![(Text::new(tab.title()), text_font(&font, 26.0), TextColor(Color::WHITE))],
+                BorderColor::all(TRIM),
+                children![(Text::new(tab.title()), text_font(&font, 17.0), TextColor(Color::WHITE))],
             ))
             .id();
         commands.entity(tabs).add_child(button);
@@ -328,6 +371,7 @@ fn spawn_menu(
                         Row { tab, index },
                         Node {
                             height: Val::Px(ROW_HEIGHT),
+                            border: UiRect::left(Val::Px(3.0)),
                             flex_shrink: 0.0,
                             flex_direction: FlexDirection::Column,
                             justify_content: JustifyContent::Center,
@@ -335,9 +379,10 @@ fn spawn_menu(
                             ..default()
                         },
                         BackgroundColor(ROW_IDLE),
+                        BorderColor::all(TRIM),
                         children![
-                            (OptionLabel { row, hint: false }, Text::new(row.name()), text_font(&font, 26.0), TextColor(Color::WHITE)),
-                            (OptionLabel { row, hint: true }, Text::new(row.hint()), text_font(&font, 16.0), TextColor(DIM)),
+                            (OptionLabel { row, hint: false }, Text::new(row.name()), text_font(&font, 20.0), TextColor(Color::WHITE)),
+                            (OptionLabel { row, hint: true }, Text::new(row.hint()), text_font(&font, 13.0), TextColor(DIM)),
                         ],
                     ))
                     .id();
@@ -354,21 +399,33 @@ fn spawn_menu(
                         flex_shrink: 0.0,
                         flex_direction: FlexDirection::Column,
                         justify_content: JustifyContent::Center,
-                        padding: UiRect::horizontal(Val::Px(16.0)),
+                        border: UiRect::left(Val::Px(3.0)),
+                        padding: UiRect { left: Val::Px(48.0), right: Val::Px(10.0), ..default() },
                         ..default()
                     },
                     BackgroundColor(ROW_IDLE),
+                    BorderColor::all(TRIM),
                     children![
+                        (
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(12.0),
+                                ..default()
+                            },
+                            Text::new(format!("{:02}", index + 1)),
+                            TextFont { font_size: FontSize::Px(17.0), ..default() },
+                            TextColor(BRASS),
+                        ),
                         (
                             RowLabel { map: map.clone(), file: false },
                             Text::new(map.clone()),
-                            text_font(&font, 26.0),
+                            text_font(&font, 20.0),
                             TextColor(Color::WHITE),
                         ),
                         (
                             RowLabel { map: map.clone(), file: true },
                             Text::new(""),
-                            text_font(&font, 16.0),
+                            text_font(&font, 13.0),
                             TextColor(DIM),
                         ),
                     ],
@@ -389,8 +446,8 @@ fn spawn_menu(
     commands.entity(column).add_child(footer);
     let hint = commands
         .spawn((
-            Text::new("Arrows: choose   Enter: play or change   Esc: back"),
-            text_font(&font, 16.0),
+            Text::new("Tap or press Enter"),
+            text_font(&font, 13.0),
             TextColor(DIM),
         ))
         .id();
@@ -405,7 +462,7 @@ fn spawn_menu(
                 ..default()
             },
             BackgroundColor(TAB_IDLE),
-            children![(Text::new("Back"), text_font(&font, 26.0), TextColor(Color::WHITE))],
+            children![(Text::new("Back"), text_font(&font, 20.0), TextColor(Color::WHITE))],
         ))
         .id();
     commands.entity(footer).add_children(&[hint, back]);
@@ -622,22 +679,21 @@ fn play(model: &MenuModel, name: &mut CurrentMapName, next: &mut NextState<GameS
 fn paint(
     model: Res<MenuModel>,
     played: Option<Res<LoadedMap>>,
-    mut rows: Query<(&Row, &mut BackgroundColor), (Without<TabButton>, Without<BackButton>)>,
-    mut tabs: Query<(&TabButton, &mut BackgroundColor), (Without<Row>, Without<BackButton>)>,
+    mut rows: Query<(&Row, &mut BackgroundColor, &mut BorderColor), (Without<TabButton>, Without<BackButton>)>,
+    mut tabs: Query<(&TabButton, &mut BackgroundColor, &mut BorderColor), (Without<Row>, Without<BackButton>)>,
     mut lists: Query<(&ListNode, &mut Node), Without<BackButton>>,
     mut back: Query<&mut Node, With<BackButton>>,
 ) {
-    for (row, mut color) in &mut rows {
-        let want = if row.tab == model.tab() && row.index == model.selected(row.tab) { ACCENT } else { ROW_IDLE };
-        if color.0 != want {
-            color.0 = want;
-        }
+    let style = |selected, idle, mut color: Mut<BackgroundColor>, mut border: Mut<BorderColor>| {
+        color.set_if_neq(BackgroundColor(if selected { ACCENT } else { idle }));
+        border.set_if_neq(BorderColor::all(if selected { BRASS } else { TRIM }));
+    };
+    for (row, color, border) in &mut rows {
+        let selected = row.tab == model.tab() && row.index == model.selected(row.tab);
+        style(selected, ROW_IDLE, color, border);
     }
-    for (tab, mut color) in &mut tabs {
-        let want = if tab.0 == model.tab() { ACCENT } else { TAB_IDLE };
-        if color.0 != want {
-            color.0 = want;
-        }
+    for (tab, color, border) in &mut tabs {
+        style(tab.0 == model.tab(), TAB_IDLE, color, border);
     }
     for (list, mut node) in &mut lists {
         let want = if list.0 == model.tab() { Display::Flex } else { Display::None };
@@ -759,15 +815,17 @@ fn spawn_play_button(mut commands: Commands, font: Option<Res<GameFont>>, mut do
             top: Val::Px(BUTTON_AT.y),
             width: Val::Px(BUTTON_SIZE.x),
             height: Val::Px(BUTTON_SIZE.y),
+            border: UiRect::all(Val::Px(1.0)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             display: Display::None,
             ..default()
         },
-        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.4)),
+        BackgroundColor(ROW_IDLE),
+        BorderColor::all(BRASS),
         GlobalZIndex(150),
         Pickable::IGNORE,
-        children![(Text::new("Menu"), text_font(&font, 22.0), TextColor(Color::srgba(1.0, 1.0, 1.0, 0.8)))],
+        children![(Text::new("Menu"), text_font(&font, 22.0), TextColor(BRASS))],
     ));
 }
 

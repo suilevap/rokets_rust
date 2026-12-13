@@ -89,7 +89,8 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::actions::{SplashBindText, SplashCommand};
-use crate::assets::{XmlText, sprite_path};
+use crate::assets::XmlText;
+use crate::render::art;
 use crate::content::splashes::SplashesData;
 use crate::controls::ActiveScheme;
 use crate::game::{GameState, MapEntity};
@@ -233,7 +234,7 @@ fn spawn(
         let layer = &layers[i];
         let mut kinds = Vec::new();
         if let Some(name) = layer.sprite_name() {
-            let handle = sprites.0.entry(name.to_string()).or_insert_with(|| server.load(sprite_path(name)));
+            let handle = sprites.0.entry(name.to_string()).or_insert_with(|| server.load(art::path(name)));
             kinds.push(Kind::Sprite(handle.clone()));
         }
         if let Some(key) = layer.text_key() {
@@ -344,7 +345,7 @@ fn draw(
                 image.color = color;
                 match images.get(handle) {
                     Some(i) => {
-                        let size = if place.stretch { view } else { i.size_f32() * place.scale };
+                        let size = if place.stretch { view } else { i.size_f32() * place.scale / art::density(layer.sprite_name().unwrap_or_default()) };
                         node.width = Val::Px(size.x);
                         node.height = Val::Px(size.y);
                         size
