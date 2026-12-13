@@ -1,7 +1,12 @@
 //! Station floors in place of `TilesMap.AddTiles2`'s loose tiles. The deck
 //! spans the ground mask, including the ground under walls so their bases
 //! stay sealed in perspective. All trim is visual, outside the physics world.
-use super::{foundry, layers::FLOOR_TOP, map_mesh::MeshBuilder};
+use super::{
+    foundry,
+    layers::FLOOR_TOP,
+    map_mesh::MeshBuilder,
+    resonator::{self, Section},
+};
 use crate::map::grid::MapGrid;
 use bevy::prelude::*;
 
@@ -44,7 +49,7 @@ pub(super) fn surface(grid: &MapGrid, cell: f32) -> MeshBuilder {
         std::mem::swap(&mut current, &mut runs);
     }
     for (centre, radius) in halls(grid, cell) {
-        medallion(&mut mesh, centre, radius);
+        diaphragm(&mut mesh, centre, radius);
     }
     mesh
 }
@@ -115,28 +120,33 @@ fn halls(grid: &MapGrid, cell: f32) -> Vec<(Vec2, f32)> {
     halls
 }
 
-/// A circular bronze and enamel relief with a bevel on its perimeter.
-fn medallion(mesh: &mut MeshBuilder, centre: Vec2, radius: f32) {
-    let point = |v: Vec2| {
-        (centre + v * radius).extend(
-            FLOOR_TOP
-                - if v.length_squared() > 0.95 {
-                    0.075
-                } else {
-                    0.045
-                },
-        )
-    };
-    let uv = |v: Vec2| [0.5 + v.x * 0.5, foundry::INLAY + 0.5 - v.y * 0.5];
+/// A recessed diaphragm, ribbed surround and raised dust cap.
+fn diaphragm(mesh: &mut MeshBuilder, centre: Vec2, radius: f32) {
     const N: u32 = 48;
-    let spoke = |i| Vec2::from_angle(std::f32::consts::TAU * (i % N) as f32 / N as f32);
-    for i in 0..N {
-        let (a, b) = (spoke(i), spoke(i + 1));
-        for corners in [
-            [a, b, b * 0.965, a * 0.965],
-            [a * 0.965, b * 0.965, Vec2::ZERO, Vec2::ZERO],
-        ] {
-            mesh.quad_linear(corners.map(point), WHITE, corners.map(uv));
+    let phase = ((centre.x * 2.4 + centre.y * 1.3).abs() % 7.).floor();
+    for i in 0..=N {
+        let dir = Vec2::from_angle(std::f32::consts::TAU * (i % N) as f32 / N as f32);
+        for (j, (r, depth)) in [
+            (1., 0.084),
+            (0.95, 0.02),
+            (0.81, 0.037),
+            (0.565, 0.067),
+            (0.145, 0.068),
+            (0., 0.012),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let v = dir * r;
+            let uv = [
+                phase * 2. + 0.5 + v.x * 0.5,
+                foundry::INLAY + 0.5 - v.y * 0.5,
+            ];
+            let point = (centre + v * radius).extend(FLOOR_TOP - depth);
+            let index = mesh.vertex(point, Vec3::Z, uv);
+            if i > 0 && j > 0 {
+                mesh.connect(index - 7, index - 1);
+            }
         }
     }
 }
@@ -150,52 +160,21 @@ pub(super) fn moulding(mesh: &mut MeshBuilder, path: &[Vec2], cell: f32, height:
     let closed = path[0] == path[n];
     let width = (0.27 * cell).min(0.85);
     let bend = (0.38 * cell).min(1.15);
-    let mut last: Option<(Vec2, u32)> = None;
-    let mut distance = 0.0;
-    let band = if foot {
-        foundry::GUTTER
-    } else {
-        foundry::CORNICE
-    };
-    // Offset across the strip, height above the roof and normal slope.
-    let profile: &[(f32, f32, f32)] = if foot {
-        &[(0., 0., 0.), (1., 0., 0.)]
-    } else {
-        &[
-            (0., 0.01, 0.78),
-            (0.22, 0.18, 0.19),
-            (0.86, 0.18, -0.17),
-            (1., 0.01, -1.2),
-        ]
-    };
-    let mut emit = |at: Vec2, normal: Vec2| {
-        if let Some((p, _)) = last {
-            distance += at.distance(p);
+    let mut last = None;
+    let mut bays = Vec::new();
+    let mut emit = |at: Vec2, out: Vec2, elbow: bool| {
+        let point = Section { at, out };
+        if let Some(previous) = last {
+            resonator::subdivide(&mut bays, previous, point, elbow);
         }
-        let mut base = 0;
-        for (i, &(t, h, slope)) in profile.iter().enumerate() {
-            let p = if foot {
-                (at + normal * (width * t)).extend(FLOOR_TOP)
-            } else {
-                (at - normal * (width * t)).extend(height + h * width)
-            };
-            let n = (normal * slope).extend(1.0).normalize();
-            let index = mesh.vertex(p, n, [distance / 8.6, band + t]);
-            if i == 0 {
-                base = index;
-            } else if let Some((_, start)) = last {
-                let other = start + i as u32 - 1;
-                if foot {
-                    mesh.connect(other, index - 1);
-                } else {
-                    mesh.connect(index - 1, other);
-                }
-            }
-        }
-        last = Some((at, base));
+        last = Some(point);
     };
     if !closed {
-        emit(world(path[0]), world(path[1] - path[0]).normalize().perp());
+        emit(
+            world(path[0]),
+            world(path[1] - path[0]).normalize().perp(),
+            false,
+        );
     }
     for i in 0..=n {
         if !closed && (i == 0 || i == n) {
@@ -222,15 +201,17 @@ pub(super) fn moulding(mesh: &mut MeshBuilder, path: &[Vec2], cell: f32, height:
         for j in first..=steps {
             let t = j as f32 / steps as f32;
             let p = start.lerp(corner, t).lerp(corner.lerp(end, t), t);
-            emit(p, left.lerp(mid, t).lerp(mid.lerp(right, t), t));
+            emit(p, left.lerp(mid, t).lerp(mid.lerp(right, t), t), j > 0);
         }
     }
     if !closed {
         emit(
             world(path[n]),
             world(path[n] - path[n - 1]).normalize().perp(),
+            false,
         );
     }
+    resonator::assemble(mesh, &bays, width, height, foot, closed);
 }
 
 #[cfg(test)]

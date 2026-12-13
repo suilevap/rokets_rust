@@ -1,4 +1,4 @@
-//! A shared metal finish for the deck, bulkheads and inlaid brass.
+//! A shared atlas for the worn deck, wall bays and acoustic hardware.
 //! Project the base metals in world space and unwrap long strips in metres.
 //! The integer part of UV.y identifies the region of the atlas in foundry.wesl.
 use bevy::asset::{AssetPath, embedded_asset, embedded_path, load_embedded_asset};
@@ -49,8 +49,6 @@ impl Material for Foundry {
 
 pub(super) const DECK: [[f32; 2]; 4] = [[0.0, -2.0]; 4];
 pub(super) const CAP: [[f32; 2]; 4] = [[0.0, -1.0]; 4];
-pub(super) const GUTTER: f32 = 2.0;
-pub(super) const CORNICE: f32 = 4.0;
 pub(super) const INLAY: f32 = 6.0;
 
 /// Project both endpoints on the wall tangent. Neighbouring faces share

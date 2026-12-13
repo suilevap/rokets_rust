@@ -35,7 +35,7 @@ main
 | `menu` | The map menu (`GameState::Menu`), Bevy UI in `Update`: three scrolling lists (the campaign from `MapList.xml`, all maps from `Maps/AllMaps.txt`, which `tools/import_content.py` generates so the browser needs no directory listing), read by mouse, touch (tap, drag), keyboard and gamepad as `MenuAction` messages; a pick sets `CurrentMapName` and goes to `Loading`. The game opens in it when started with no map (`StartInMenu`, `menu::starts_in_menu`); `Esc` / Start / a touch "Menu" button open it from play. The third tab, Options, has one row per `OptionRow` (controls scheme, the smart options, music, language) that change `Settings` (Enter / tap / left-right). The lists, choice, option rows and tap-or-drag logic are plain data in `menu/model` (`tests/menu.rs`) | Level choice of `GlobalMap` (not ported) |
 | `settings` | `Settings` (serde, plain data) and the `Store` it is kept in: a JSON file in the platform config folder natively, `localStorage` in the browser; `SettingsPlugin` (added by `main` before the game, so `info::Language` is set from it) loads it at start, applies the command line's `Overrides` for the run (not saved), saves on change (a failing store only warns), and keeps `Settings::music` and the `Jukebox` (so `M`) in step. `ControlScheme::in_effect` is the one place that says whether the one-finger Smart scheme is on (`controls` and `assist` read it); `--controls` is an `Overrides` entry (`tests/settings.rs`) | `Settings.cs` (constants and statics, not persisted) |
 | `game` | States `Loading → Playing` (`Failed`; `Menu` for the map menu), `LoadedMap`, `MapEntity` (despawned on leaving a map), `ChangeMap` (restart / next) | `MapManager.SetMap` |
-| `render/map_mesh` | Continuous spans of ground with inlays below the play plane. The wall faces keep their baked vertex light, corner wedges and height gradient. The deck also carries raised mouldings traced along the outlines | `TilesMap.AddTiles2`, `Primitive3d`, `RenderSettings` "Mul_Add05" |
+| `render/map_mesh` | Continuous spans of ground and recessed acoustic diaphragms below the play plane. The wall faces keep their baked vertex light, corner wedges and height gradient. The deck carries the connected mesh modules described below | `TilesMap.AddTiles2`, `Primitive3d`, `RenderSettings` "Mul_Add05" |
 | Wall colours (`render/map_mesh`) | The foundry material uses linear vertex colours from one ramp by absolute height. Light saturates before the face fade (the tone is a fitted curve in linear float: `light × (0.23 + 2.1 × colour^0.66)`, clamped to 1; the fade is the XNA 0.5 and 0.95 as linear factors 0.214 and 0.890); each side starts at the floor, including the hidden part behind a shorter neighbour. Equal-height corner wedges hide internal faces. The gradient approximates XNA in linear RGB, keeping height changes seamless | `Primitive3d.InitPositionWithLight`, `RenderSettings` "Mul_Add05" |
 | `render/wall_outline` | Black strips 3/32 units wide along height changes and wall feet, including the map boundary. Squares and corner wedges share mitered joins; feet straddle the edge with their inner half hidden by the wall. Each convex corner uses one upright quad ending at the higher adjacent surface. The shared `render/lines` material rotates its width towards the camera on the GPU; top/foot strips keep their flat miters. One static mesh; tops lifted, feet lowered and uprights offset towards the camera by 0.1/32 units | `Primitive3d.AddBorders`, `LinePrimitive` (`InitVertical`), `StaticLinesWidth` |
 | `render/lines` | Reusable unlit 3D ribbon renderer: `LineMeshBuilder` batches arbitrary segments with per-segment world width and optional fixed quads; `LineMaterial` controls colour/opacity and camera offset. Two triangles per segment, expanded on the GPU using the segment axis and current view. Independent of maps and the world up direction; see `cargo run --example lines` | Generalised from `LinePrimitive` |
@@ -118,43 +118,62 @@ main
 | `script` | `--drive`: scripted stick input and a logged path, and `--trace`: other entities' paths (and health), for comparing driving with the C# game (`tools/compare.py`, against its `/drive` and `/trace`) | `DriveCommand`, `ScriptedCarControl` (debug only, added for this) |
 | `autoplay`, `ai/planner` | `--autoplay` (step 7 of `docs/plans/AI_COMPOSITION.md`): the AI player plays a map by itself and the run ends with one stdout line, `AUTOPLAY map=… result=won\|lost\|timeout\|error secs=… deaths=… objectives=collected/total`, then exits (no window needed to look at it: it runs under `xvfb`; `tools/autoplay_campaign.py` runs the campaign and writes a markdown table). `main` turns the option into the `Autoplay` and `Planner` resources, the Smart scheme (so the car has its brain and the fire reflex) and the music off; `--autoplay-secs N` is the game-time limit, `--autoplay-fast` runs the game four times faster than the clock. `autoplay.rs` watches: won when `LevelEnd` shows "Level complete" (or `ChangeMap::Next`), lost on `ChangeMap::Restart` (the car out of lives, or the map's own `RestartMap`), timeout, error when the map fails to load; the pure `verdict` and `report` are tested. `ai/planner.rs`: the `Planner` resource turns the planner on; `plan_orders` (`FixedUpdate`, before `OrderSystems`) picks a goal (the pure `choose` / `plan`: the nearest gear within 30 units of path, else the nearest finish area, else the nearest far gear; paths and reachability from `Navigation`, only the six nearest gears asked) and gives the player's car one `OrderKind::Move`, `RemoveOnTry`, `OrderSource::Planner` (lowest priority: a tap of the player's suspends it and it resumes after; the planner gives nothing while a player's order is first); it re-plans when the order ends (`OrderEnded`) and every 3 s, and gives a goal up after three failed tries. The finish areas are the map's triggers the player alone sets off whose actions reach `NextMap` through named actions and sequences (`winning_triggers`, made into `WinZones` on entering a map; `Triggers::is_armed` says whether one is still live). `tests/ai_planner.rs` | none (new) |
 
-## Foundry art direction
+## The abandoned acoustic station
 
-The map grid, generation seed, light bake, wall heights, rectangle colliders
-and corner triangles still come from the original pipeline. The following
-visuals differ from the C# reference.
+The player drives through a resonator array long after an unexplained
+shutdown. Cracked ceramic covers, severed cables and tarnished pipework
+surround a few live instruments. Ivory and amber pick out the car and
+collectibles. Cyan marks active equipment and red warns of danger.
 
-- `render/deck` merges runs of ground across rows, including the ground
-  below walls. Voids are still open. The loose floor tiles and their random
-  angles, depths, colours and gaps are gone. The distance field selects
-  roomy areas for circular inlays. Check the entire disc against walls,
-  wedges and voids before placing one. Floor meshes stay below the light pass.
-- `render/wall_outline` joins collinear contour segments and supplies the
-  paths for the deck gutters and elevated crown profiles. Quarter bends
-  are quadratic curves in the trim only. The upright faces and their thin
-  black contact lines remain on the original collision boundary.
-- `render/foundry` uses one 1024 × 768 atlas. The upper squares contain
-  scratched metal and a compass rose. The last 256 rows hold three long
-  strips for vertical faces, floor gutters and raised trim. See the bands
-  in `foundry.rs` and the matching pixel ranges in `foundry.wesl`.
-  Two oblique projections in world space break up repeats on the deck
-  and roofs. Faces share UVs across straight runs regardless of cell size.
-- `render/particles/accents` derives a second layer of light from live
-  particles, the local car's path and the camera. Dust, embers and sparks
-  share one additive batch with a limit of 256 extra quads. Smoke draws a
-  second curling wisp in its original batch. These effects use no gameplay
-  random numbers or physics bodies and take no slots in the simulation.
-- The ground light and sprite tints get cool fill. Glass streaks and
-  particle colour gradients use the existing additive passes. The local
-  car's beams and tail lights share one depth-tested decal on the trail
-  layer. They do not affect visibility checks or cast new shadows.
-- `render/art` maps selected content names to embedded 2× paintings. Keep
-  the original aspect and logical size. Cars and sensors use those sizes
-  to build their colliders. The art test checks each pair of PNG headers.
-  The new artwork lives with the render and menu code so importing the
-  original game content leaves it intact.
-- WebGL uses single-sample targets to limit bandwidth on high-DPI screens.
-  Desktop native builds keep four samples. Neither path adds a screen pass.
+### Geometry
+
+- Map generation, lighting inputs, wall heights, rectangular colliders
+  and corner triangles still come from the original pipeline. The renderer
+  reads that result once. Its meshes never feed back into physics or AI.
+- `render/deck` merges runs of ground, keeping the voids. Circular speaker
+  diaphragms replace the old compass inlays. A distance field selects
+  open rooms, then a second check rejects discs touching a wedge, wall or
+  void. The shallow relief lies below every gameplay sprite and light layer.
+- `render/wall_outline` joins collinear edges, including diagonal faces.
+  `render/deck` rounds the trim around these contours with quadratic curves.
+  Wall bases and the outline itself stay at the contact edges.
+- `render/wave` runs **wave function collapse** along each contour. An
+  irregularly spaced bay starts with nine candidates, one for each ordered
+  pair of sealed, single-pipe and twin-pipe sockets. Elbows have three
+  through profiles. Open runs have sealed ends. Closed runs wrap around.
+  The solver chooses a site with the fewest candidates, makes a weighted
+  choice, then propagates constraints in both directions until stable.
+  Local seeds leave gameplay randomness alone. Every pair of sockets can
+  be joined, even when neighbours collapse first.
+- `render/resonator` lofts the selected sections into shared meshes with
+  matching cross sections at the joins. Height, flare and material vary by
+  part. Ribbed pipe stacks stand above the foot of a wall and loose cables
+  sit below the driving plane. Large decks are partitioned into 32-unit
+  regions for frustum culling. Bounds include entire triangles at a seam.
+
+### Materials and effects
+
+- `render/foundry` uses one 1024 × 1024 atlas. The upper squares
+  hold oxidised plate and the diaphragm. The facade fills rows 512–799.
+  Seven 32-pixel strips below it hold a fluted pipe and six casing finishes.
+  The shader projects wear at two scales in world coordinates and animates
+  the reflected light, status lamps and occasional pressure waves.
+- `render/particles/accents` derives sparks, drifting dust, embers and
+  expanding shock fronts from the existing events and motion. These share
+  one additive batch limited to 256 extra quads. Smoke has a second curling
+  wisp. The visuals consume no simulation slots or gameplay random numbers.
+- Glass streaks, lens halos, frost and snow use the original effect passes.
+  Headlight cones and tail lights share one depth-tested decal. WebGL uses
+  single-sample targets for high-density screens.
+- `render/art` maps world and interface pictures to embedded double-resolution
+  artwork. Game dimensions and UI placement use logical pixels. Atlas frame
+  rectangles use physical texels. The art tests check coverage and the two
+  dimensions of every replacement. Imported maps, masks for the light bake,
+  the white pixel and gradient lookups keep their original data.
+- Menu artwork and the atlas material sources were generated for this
+  project. The vehicle, prop, effects and interface sprites use original
+  procedural artwork. The images live alongside the renderer and menu so
+  content imports leave them intact.
 
 ## Conventions
 

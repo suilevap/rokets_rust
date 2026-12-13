@@ -22,7 +22,7 @@
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-use crate::assets::sprite_path;
+use crate::render::art;
 use crate::content::actions::defs::SuccessIndicator;
 use crate::game::{GameState, MapEntity};
 use crate::particles::Style;
@@ -89,7 +89,7 @@ fn dress(mut commands: Commands, server: Res<AssetServer>, new: Query<(Entity, &
             MapEntity,
             Node { position_type: PositionType::Absolute, ..default() },
             ImageNode {
-                image: server.load(sprite_path(stamp.style().texture)),
+                image: server.load(art::path(stamp.style().texture)),
                 image_mode: NodeImageMode::Stretch,
                 ..default()
             },

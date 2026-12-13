@@ -77,7 +77,7 @@ fn load_sprite(mut commands: Commands, server: Res<AssetServer>) {
     let source = server
         .load_builder()
         .with_settings(|s: &mut ImageLoaderSettings| s.asset_usage = RenderAssetUsages::all())
-        .load("Sprites/DarkCorners.png");
+        .load(super::art::path("DarkCorners"));
     commands.insert_resource(VignetteSprite { source, made: None });
 }
 

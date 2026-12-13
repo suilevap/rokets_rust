@@ -71,6 +71,49 @@ impl MeshBuilder {
             .extend_from_slice(&[a, b, b + 1, a, b + 1, a + 1]);
     }
 
+    /// Keep small maps in one draw. On large maps let Bevy frustum-cull
+    /// the detailed pipework. A triangle belongs to exactly one region by
+    /// its centre, but each region's bounds include the complete triangles.
+    pub(super) fn sections(self) -> Vec<Mesh> {
+        if self.positions.len() < 32_768 {
+            return vec![self.build()];
+        }
+        let mut regions = std::collections::BTreeMap::<(i32, i32), Vec<u32>>::new();
+        for tri in self.indices.chunks_exact(3) {
+            let centre = tri
+                .iter()
+                .map(|&i| Vec3::from(self.positions[i as usize]))
+                .sum::<Vec3>()
+                / 3.;
+            let key = (
+                (centre.x / 32.).floor() as i32,
+                (centre.y / 32.).floor() as i32,
+            );
+            regions.entry(key).or_default().extend_from_slice(tri);
+        }
+        let mut remap = vec![(usize::MAX, 0); self.positions.len()];
+        regions
+            .into_values()
+            .enumerate()
+            .map(|(region, mut indices)| {
+                let mut mesh = MeshBuilder::default();
+                for index in &mut indices {
+                    let i = *index as usize;
+                    if remap[i].0 != region {
+                        remap[i] = (region, mesh.positions.len() as u32);
+                        mesh.positions.push(self.positions[i]);
+                        mesh.normals.push(self.normals[i]);
+                        mesh.colors.push(self.colors[i]);
+                        mesh.uvs.push(self.uvs[i]);
+                    }
+                    *index = remap[i].1;
+                }
+                mesh.indices = indices;
+                mesh.build()
+            })
+            .collect()
+    }
+
     pub(crate) fn build(self) -> Mesh {
         Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -137,19 +180,19 @@ fn wall_side_color(lit: [f32; 3], height: f32) -> [f32; 4] {
     [lit[0] * fade, lit[1] * fade, lit[2] * fade, 1.0]
 }
 
-/// The two opaque batches. Geometry such as the cornice and inlays
-/// shares the deck batch so no entities or draw calls are needed per room.
+/// Unpartitioned reference geometry. The game also partitions large
+/// decks for visibility culling, with the same materials and triangles.
 pub fn build_map_meshes(map: &LoadedMap) -> (Mesh, Mesh) {
     let (deck, walls, _) = build_level(map);
-    (deck, walls)
+    (deck.build(), walls)
 }
 
-pub(super) fn build_level(map: &LoadedMap) -> (Mesh, Mesh, Mesh) {
+pub(super) fn build_level(map: &LoadedMap) -> (MeshBuilder, Mesh, Mesh) {
     let cell = map.cell.0;
     let mut surface = deck::surface(&map.grid, cell);
     let outline = wall_outline::build(&map.grid, cell, Some(&mut surface));
     let walls = build_walls(&map.grid, &map.light, cell);
-    (surface.build(), walls, outline)
+    (surface, walls, outline)
 }
 
 /// Original reference for the slope of a loose tile (kept for callers).

@@ -37,8 +37,8 @@ fn spawn_text(mut commands: Commands) {
             font_size: FontSize::Px(13.0),
             ..default()
         },
-        TextColor(Color::srgb(1.0, 0.86, 0.61)),
-        BackgroundColor(Color::srgba(0.015, 0.06, 0.075, 0.88)),
+        TextColor(Color::srgb(0.98, 0.91, 0.76)),
+        BackgroundColor(Color::srgba(0.018, 0.053, 0.065, 0.86)),
         BorderColor::all(Color::srgb(0.27, 0.83, 0.76)),
         Node {
             position_type: PositionType::Absolute,

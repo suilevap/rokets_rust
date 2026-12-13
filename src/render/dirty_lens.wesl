@@ -30,8 +30,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // A short streak along the glass. It turns with the portrait view.
     let axis = select(in.uv.y, in.uv.x, lens.turned > 0.5);
     let streak = max(0.0, 1.0 - 48.0 * abs(axis - 0.5));
-    let warmth = vec3<f32>(1.0, 0.73, 0.43);
-    let haze = dirt * warmth * 0.55 + vec3<f32>(0.02, 0.012, 0.004);
-    let flare = warmth * 0.16 * streak * streak;
+    let cold = vec3<f32>(0.52, 0.87, 0.95);
+    let haze = dirt * cold * 0.68 + vec3<f32>(0.007, 0.015, 0.016);
+    let echo = max(0.0, 1.0 - 24.0 * abs(length(in.uv - 0.5) - 0.23));
+    let flare = cold * (0.19 * streak * streak + 0.027 * echo * echo);
     return vec4<f32>(lens.color.rgb * (haze + flare) * (a * a), 0.0);
 }

@@ -80,3 +80,26 @@ fn both_sides_of_a_sharp_bend_face_the_camera() {
         }
     }
 }
+
+#[test]
+fn large_decks_keep_every_triangle_when_partitioned_for_culling() {
+    let mut mesh = MeshBuilder::default();
+    for i in 0..8192 {
+        slab(&mut mesh, (i % 128, i % 128 + 1, i / 128), i / 128 + 1, 1.0);
+    }
+    let parts = mesh.sections();
+    assert!(parts.len() > 1);
+    let mut seen = std::collections::HashSet::new();
+    for section in parts {
+        let Some(VertexAttributeValues::Float32x3(p)) = section.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions")
+        };
+        let indices = section.indices().unwrap().iter().collect::<Vec<_>>();
+        for tri in indices.chunks_exact(3) {
+            let coords = [tri[0], tri[1], tri[2]].map(|i| [p[i][0] as i32, p[i][1] as i32]);
+            assert!(seen.insert(coords));
+        }
+    }
+    assert_eq!(seen.len(), 2 * 8192);
+}

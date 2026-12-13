@@ -105,6 +105,21 @@ fn burst(q: &mut Quads, p: &Particle, boost: f32) {
     };
     let t = (p.age / p.style.lifetime).clamp(0., 1.);
     let heat = 1.0 - t;
+    // Tangential highlights on the moving edge of a pressure wave.
+    // Reuse the spark batch, and prioritise the original particle pool.
+    if p.style.texture == "Particles/Explosion" && t < 0.64 {
+        let radius = 0.22 + 4.5 * (1.0 - heat * heat);
+        for i in 0..24 {
+            let dir = Vec2::from_angle(i as f32 * TAU / 24.);
+            glint(
+                q,
+                p.position + dir * radius,
+                dir.perp() * (0.31 * radius),
+                0.095 + t * 0.15,
+                [0.19, 0.88, 0.94, (0.64 - t) * 1.2],
+            );
+        }
+    }
     let seed = p.frame as f32 / 65536.0;
     for i in 0..count {
         let phase = (seed + i as f32 * 0.618034).fract();

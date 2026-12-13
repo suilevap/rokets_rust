@@ -190,6 +190,7 @@ struct WorldSprite {
 struct ScreenSprite {
     /// One frame's size in the picture's pixels, and the row's count.
     frame: Vec2,
+    texels: Vec2,
     frames: usize,
 }
 
@@ -330,7 +331,7 @@ fn spawn_hints(
                         Name::new(format!("Hint {} sprite", data.id)),
                         MapEntity,
                         view,
-                        ScreenSprite { frame, frames: frame_count },
+                        ScreenSprite { frame, texels: frame * crate::render::art::density(&data.sprite), frames: frame_count },
                         ImageNode::new(info.image.clone()),
                         Node { position_type: PositionType::Absolute, ..default() },
                         UiTransform::IDENTITY,
@@ -604,6 +605,6 @@ fn place_screen_sprites(
         transform.rotation = Rot2::radians(-view.direction);
         image.color = Color::srgba(1.0, 1.0, 1.0, hint.state.opacity);
         let frame = hint.frames.as_ref().map_or(0, Frames::current).min(sprite.frames - 1) as f32;
-        image.rect = Some(Rect::new(frame * sprite.frame.x, 0.0, (frame + 1.0) * sprite.frame.x, sprite.frame.y));
+        image.rect = Some(Rect::new(frame * sprite.texels.x, 0.0, (frame + 1.0) * sprite.texels.x, sprite.texels.y));
     }
 }

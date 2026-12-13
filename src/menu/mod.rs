@@ -88,12 +88,12 @@ const WHEEL_LINE: f32 = 48.0;
 const PAGE: i32 = 8;
 
 const BACKGROUND: Color = Color::srgb(0.02, 0.07, 0.09);
-const TAB_IDLE: Color = Color::srgba(0.025, 0.10, 0.13, 0.95);
-const ROW_IDLE: Color = Color::srgba(0.026, 0.095, 0.125, 0.91);
-const ACCENT: Color = Color::srgba(0.055, 0.30, 0.31, 0.96);
+const TAB_IDLE: Color = Color::srgba(0.029, 0.067, 0.081, 0.91);
+const ROW_IDLE: Color = Color::srgba(0.023, 0.06, 0.08, 0.84);
+const ACCENT: Color = Color::srgba(0.045, 0.275, 0.28, 0.91);
 const DIM: Color = Color::srgb(0.62, 0.80, 0.77);
-const BRASS: Color = Color::srgb(1.0, 0.79, 0.46);
-const TRIM: Color = Color::srgb(0.24, 0.42, 0.42);
+const BRASS: Color = Color::srgb(1.0, 0.72, 0.41);
+const TRIM: Color = Color::srgb(0.32, 0.41, 0.38);
 
 /// The touch screen's way into the menu while playing: a button at the top
 /// left, in logical pixels.
@@ -171,7 +171,7 @@ pub struct MenuPlugin;
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
         if app.world().contains_resource::<AssetServer>() {
-            embedded_asset!(app, "skyline.png");
+            embedded_asset!(app, "chamber.png");
             embedded_asset!(app, "wordmark.png");
         }
         app.add_message::<MenuAction>()
@@ -274,20 +274,23 @@ fn spawn_menu(
         ))
         .id();
     if let Some(server) = server.as_deref() {
-        let skyline = commands.spawn((
+        let chamber = commands.spawn((
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
+                // Cover the viewport without squeezing the horn on phones.
+                min_width: Val::Vh(160.0),
+                aspect_ratio: Some(1.6),
+                align_self: AlignSelf::Center,
                 ..default()
             },
             ImageNode {
-                image: load_embedded_asset!(server, "skyline.png"),
+                image: load_embedded_asset!(server, "chamber.png"),
                 image_mode: NodeImageMode::Stretch,
                 ..default()
             },
         )).id();
-        commands.entity(root).add_child(skyline);
+        commands.entity(root).add_child(chamber);
     }
     let column = commands
         .spawn(Node {

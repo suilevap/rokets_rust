@@ -11,6 +11,8 @@ pub(crate) mod art;
 pub mod camera;
 pub mod dark_corners;
 mod deck;
+mod resonator;
+mod wave;
 pub mod dirty_lens;
 pub mod effect_canvas;
 mod foundry;
@@ -77,13 +79,15 @@ fn spawn_map_meshes(
 ) {
     let (floor, walls, outline) = map_mesh::build_level(&map);
     let material = plates.add(foundry::Foundry::new(&server));
-    commands.spawn((
-        Name::new("Deck and mouldings"),
-        MapEntity,
-        Mesh3d(meshes.add(floor)),
-        MeshMaterial3d(material.clone()),
-        Transform::default(),
-    ));
+    for section in floor.sections() {
+        commands.spawn((
+            Name::new("Resonator deck"),
+            MapEntity,
+            Mesh3d(meshes.add(section)),
+            MeshMaterial3d(material.clone()),
+            Transform::default(),
+        ));
+    }
     let outland = outland::build_outland(
         map.grid.width,
         map.grid.height,
