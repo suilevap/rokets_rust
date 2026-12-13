@@ -129,9 +129,9 @@ fn diaphragm(mesh: &mut MeshBuilder, centre: Vec2, radius: f32) {
         for (j, (r, depth)) in [
             (1., 0.084),
             (0.95, 0.02),
-            (0.81, 0.037),
+            (0.72, 0.037),
             (0.565, 0.067),
-            (0.145, 0.068),
+            (0.215, 0.068),
             (0., 0.012),
         ]
         .into_iter()

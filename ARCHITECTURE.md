@@ -121,7 +121,7 @@ main
 ## The abandoned acoustic station
 
 The player drives through a resonator array long after an unexplained
-shutdown. Cracked ceramic covers, severed cables and tarnished pipework
+shutdown. Ivory ceramic arches, severed cables and fluted brass pipework
 surround a few live instruments. Ivory and amber pick out the car and
 collectibles. Cyan marks active equipment and red warns of danger.
 
@@ -154,9 +154,9 @@ collectibles. Cyan marks active equipment and red warns of danger.
 ### Materials and effects
 
 - `render/foundry` uses one 1024 × 1024 atlas. The upper squares
-  hold oxidised plate and the diaphragm. The facade fills rows 512–799.
+  hold painted blue enamel and the diaphragm. The facade fills rows 512–799.
   Seven 32-pixel strips below it hold a fluted pipe and six casing finishes.
-  The shader projects wear at two scales in world coordinates and animates
+  The shader projects brushwork at two scales in world coordinates and animates
   the reflected light, status lamps and occasional pressure waves.
 - `render/particles/accents` derives sparks, drifting dust, embers and
   expanding shock fronts from the existing events and motion. These share
