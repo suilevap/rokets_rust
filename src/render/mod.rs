@@ -11,6 +11,7 @@ pub(crate) mod art;
 pub mod camera;
 pub mod dark_corners;
 mod deck;
+mod diaphragm;
 mod resonator;
 mod wave;
 pub mod dirty_lens;
@@ -66,9 +67,7 @@ impl Plugin for RenderPlugin {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn spawn_map_meshes(
-    server: Res<AssetServer>,
     mut plates: ResMut<Assets<foundry::Foundry>>,
     mut commands: Commands,
     map: Res<LoadedMap>,
@@ -78,7 +77,7 @@ fn spawn_map_meshes(
     mut line_materials: ResMut<Assets<lines::LineMaterial>>,
 ) {
     let (floor, walls, outline) = map_mesh::build_level(&map);
-    let material = plates.add(foundry::Foundry::new(&server));
+    let material = plates.add(foundry::Foundry::default());
     for section in floor.sections() {
         commands.spawn((
             Name::new("Resonator deck"),

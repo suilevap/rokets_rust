@@ -1,7 +1,7 @@
-//! A shared atlas for the worn deck, wall bays and acoustic hardware.
-//! Project the base metals in world space and unwrap long strips in metres.
-//! The integer part of UV.y identifies the region of the atlas in foundry.wesl.
-use bevy::asset::{AssetPath, embedded_asset, embedded_path, load_embedded_asset};
+//! Material for the deck and Primitive3d wall faces. The hardware uses
+//! vertex paint and normals. UV.y selects the surface, UV.x carries the
+//! cone radius for the pressure wave. No level texture is sampled.
+use bevy::asset::{AssetPath, embedded_asset, embedded_path};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
@@ -11,22 +11,20 @@ pub(super) struct FoundryPlugin;
 impl Plugin for FoundryPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "foundry.wesl");
-        embedded_asset!(app, "art/foundry.png");
         app.add_plugins(MaterialPlugin::<Foundry>::default());
     }
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub(super) struct Foundry {
-    #[texture(0)]
-    #[sampler(1)]
-    atlas: Handle<Image>,
+    #[uniform(0)]
+    enamel: LinearRgba,
 }
 
-impl Foundry {
-    pub fn new(server: &AssetServer) -> Self {
+impl Default for Foundry {
+    fn default() -> Self {
         Self {
-            atlas: load_embedded_asset!(server, "art/foundry.png"),
+            enamel: LinearRgba::rgb(0.032, 0.078, 0.099),
         }
     }
 }
@@ -49,12 +47,15 @@ impl Material for Foundry {
 
 pub(super) const DECK: [[f32; 2]; 4] = [[0.0, -2.0]; 4];
 pub(super) const CAP: [[f32; 2]; 4] = [[0.0, -1.0]; 4];
-pub(super) const INLAY: f32 = 6.0;
+pub(super) const FACE: [[f32; 2]; 4] = [[0.0, 0.0]; 4];
+pub(super) const METAL: [f32; 2] = [0., 1.];
+pub(super) const LAMP: [f32; 2] = [0., 2.];
+pub(super) const CONE: f32 = 3.;
 
-/// Project both endpoints on the wall tangent. Neighbouring faces share
-/// their texture coordinates even across changes in the light diagonal.
-pub(super) fn face(a: Vec2, b: Vec2) -> [[f32; 2]; 4] {
-    let axis = (b - a).normalize_or_zero() / 13.8;
-    let (u, v) = (a.dot(axis), b.dot(axis));
-    [[u, 1.0], [v, 1.0], [v, 0.0], [u, 0.0]]
-}
+// Linear colours, shared by the wall profiles and speaker assemblies.
+pub(super) const INK: Vec3 = Vec3::new(0.006, 0.015, 0.024);
+pub(super) const BLUE: Vec3 = Vec3::new(0.032, 0.085, 0.117);
+pub(super) const STEEL: Vec3 = Vec3::new(0.115, 0.245, 0.278);
+pub(super) const BRASS: Vec3 = Vec3::new(0.57, 0.297, 0.108);
+pub(super) const IVORY: Vec3 = Vec3::new(0.81, 0.708, 0.489);
+pub(super) const CYAN: Vec3 = Vec3::new(0.10, 0.88, 0.81);

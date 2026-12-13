@@ -2,7 +2,7 @@
 //! spans the ground mask, including the ground under walls so their bases
 //! stay sealed in perspective. All trim is visual, outside the physics world.
 use super::{
-    foundry,
+    diaphragm, foundry,
     layers::FLOOR_TOP,
     map_mesh::MeshBuilder,
     resonator::{self, Section},
@@ -16,6 +16,7 @@ const WHITE: [[f32; 4]; 4] = [[1.0; 4]; 4];
 /// along the outline of a void. The shader ignores the span boundaries.
 pub(super) fn surface(grid: &MapGrid, cell: f32) -> MeshBuilder {
     let mut mesh = MeshBuilder::default();
+    let speakers = halls(grid, cell);
     let mut runs: Vec<(usize, usize, usize)> = Vec::new();
     let mut current = Vec::new();
     for y in 0..=grid.height {
@@ -31,7 +32,7 @@ pub(super) fn surface(grid: &MapGrid, cell: f32) -> MeshBuilder {
                 x += 1;
             }
             while pending.peek().is_some_and(|&(left, _, _)| left < start) {
-                slab(&mut mesh, pending.next().unwrap(), y, cell);
+                slab(&mut mesh, pending.next().unwrap(), y, cell, &speakers);
             }
             let top = if pending
                 .peek()
@@ -44,30 +45,71 @@ pub(super) fn surface(grid: &MapGrid, cell: f32) -> MeshBuilder {
             current.push((start, x, top));
         }
         for span in pending {
-            slab(&mut mesh, span, y, cell);
+            slab(&mut mesh, span, y, cell, &speakers);
         }
         std::mem::swap(&mut current, &mut runs);
     }
-    for (centre, radius) in halls(grid, cell) {
-        diaphragm(&mut mesh, centre, radius);
+    for (centre, radius) in speakers {
+        diaphragm::build(&mut mesh, centre, radius);
     }
     mesh
 }
 
+/// Lower the backing beneath each cone. The square cut sits entirely
+/// inside the round frame. Its corners remain under the wide outer lip.
+/// Split only the spans it actually crosses, retaining the ground mask.
 fn slab(
     mesh: &mut MeshBuilder,
     (left, right, top): (usize, usize, usize),
     bottom: usize,
     cell: f32,
+    speakers: &[(Vec2, f32)],
 ) {
-    let p = |x: usize, y: usize| Vec3::new(x as f32 * cell, -(y as f32) * cell, FLOOR_TOP - 0.09);
+    let min = Vec2::new(left as f32, -(bottom as f32)) * cell;
+    let max = Vec2::new(right as f32, -(top as f32)) * cell;
+    let mut pieces = vec![Rect::from_corners(min, max)];
+    for &(centre, radius) in speakers {
+        let well = Rect::from_center_size(centre, Vec2::splat(2. * radius * diaphragm::CUT));
+        for i in (0..pieces.len()).rev() {
+            let r = pieces[i];
+            let cut = r.intersect(well);
+            if cut.is_empty() {
+                continue;
+            }
+            pieces.swap_remove(i);
+            plate(mesh, cut, FLOOR_TOP - 1.);
+            for (lo, hi) in [
+                (r.min, Vec2::new(cut.min.x, r.max.y)),
+                (Vec2::new(cut.max.x, r.min.y), r.max),
+                (
+                    Vec2::new(cut.min.x, r.min.y),
+                    Vec2::new(cut.max.x, cut.min.y),
+                ),
+                (
+                    Vec2::new(cut.min.x, cut.max.y),
+                    Vec2::new(cut.max.x, r.max.y),
+                ),
+            ] {
+                if lo.cmplt(hi).all() {
+                    pieces.push(Rect::from_corners(lo, hi));
+                }
+            }
+        }
+    }
+    for r in pieces {
+        plate(mesh, r, FLOOR_TOP - 0.09);
+    }
+}
+
+fn plate(mesh: &mut MeshBuilder, r: Rect, z: f32) {
     mesh.quad_linear(
         [
-            p(left, bottom),
-            p(right, bottom),
-            p(right, top),
-            p(left, top),
-        ],
+            r.min,
+            Vec2::new(r.max.x, r.min.y),
+            r.max,
+            Vec2::new(r.min.x, r.max.y),
+        ]
+        .map(|p| p.extend(z)),
         WHITE,
         foundry::DECK,
     );
@@ -118,37 +160,6 @@ fn halls(grid: &MapGrid, cell: f32) -> Vec<(Vec2, f32)> {
         }
     }
     halls
-}
-
-/// A recessed diaphragm, ribbed surround and raised dust cap.
-fn diaphragm(mesh: &mut MeshBuilder, centre: Vec2, radius: f32) {
-    const N: u32 = 48;
-    let phase = ((centre.x * 2.4 + centre.y * 1.3).abs() % 7.).floor();
-    for i in 0..=N {
-        let dir = Vec2::from_angle(std::f32::consts::TAU * (i % N) as f32 / N as f32);
-        for (j, (r, depth)) in [
-            (1., 0.084),
-            (0.95, 0.02),
-            (0.72, 0.037),
-            (0.565, 0.067),
-            (0.215, 0.068),
-            (0., 0.012),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let v = dir * r;
-            let uv = [
-                phase * 2. + 0.5 + v.x * 0.5,
-                foundry::INLAY + 0.5 - v.y * 0.5,
-            ];
-            let point = (centre + v * radius).extend(FLOOR_TOP - depth);
-            let index = mesh.vertex(point, Vec3::Z, uv);
-            if i > 0 && j > 0 {
-                mesh.connect(index - 7, index - 1);
-            }
-        }
-    }
 }
 
 /// Sweep a curved gutter on the floor side and a raised cornice on the

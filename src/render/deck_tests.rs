@@ -85,7 +85,13 @@ fn both_sides_of_a_sharp_bend_face_the_camera() {
 fn large_decks_keep_every_triangle_when_partitioned_for_culling() {
     let mut mesh = MeshBuilder::default();
     for i in 0..8192 {
-        slab(&mut mesh, (i % 128, i % 128 + 1, i / 128), i / 128 + 1, 1.0);
+        slab(
+            &mut mesh,
+            (i % 128, i % 128 + 1, i / 128),
+            i / 128 + 1,
+            1.0,
+            &[],
+        );
     }
     let parts = mesh.sections();
     assert!(parts.len() > 1);
@@ -102,4 +108,90 @@ fn large_decks_keep_every_triangle_when_partitioned_for_culling() {
         }
     }
     assert_eq!(seen.len(), 2 * 8192);
+}
+
+#[test]
+fn carved_backing_follows_the_mask_even_when_two_wells_cross_a_slab_boundary() {
+    let mut mesh = MeshBuilder::default();
+    let speakers = [(Vec2::new(5., -4.), 3.), (Vec2::new(17., -3.5), 3.5)];
+    for span in [(1, 22, 0), (0, 21, 4)] {
+        slab(&mut mesh, span, span.2 + 4, 1., &speakers);
+    }
+    let mesh = mesh.build();
+    let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        panic!("positions")
+    };
+    let mut area = 0.;
+    let mut lowered = 0.;
+    let mut pieces = Vec::new();
+    for q in p.chunks_exact(4) {
+        let rect = Rect::new(q[0][0], q[0][1], q[2][0], q[2][1]);
+        assert!(pieces.iter().all(|&other| rect.intersect(other).is_empty()));
+        pieces.push(rect);
+        let size = rect.width() * rect.height();
+        area += size;
+        if q[0][2] < FLOOR_TOP - 0.5 {
+            assert!(speakers.iter().any(|&(centre, radius)| {
+                q.iter()
+                    .all(|p| centre.distance(Vec2::new(p[0], p[1])) < radius)
+            }));
+            lowered += size;
+        }
+    }
+    let holes: f32 = speakers
+        .iter()
+        .map(|(_, r)| (2. * diaphragm::CUT * r).powi(2))
+        .sum();
+    assert!((area - 168.).abs() < 0.001);
+    assert!((lowered - holes).abs() < 0.001);
+}
+
+#[test]
+fn speaker_has_a_deep_cone_a_flush_lip_and_no_back_facing_or_collapsed_faces() {
+    for radius in [2.5, 6.2] {
+        let mut mesh = MeshBuilder::default();
+        let centre = Vec2::new(39., -55.);
+        diaphragm::build(&mut mesh, centre, radius);
+        let mesh = mesh.build();
+        let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions")
+        };
+        assert!(p.iter().any(|&[_, _, z]| z < FLOOR_TOP - 0.38));
+        for &[x, y, z] in p {
+            let distance = centre.distance(Vec2::new(x, y));
+            assert!(distance <= radius + 0.0001);
+            assert!(z <= FLOOR_TOP && z > FLOOR_TOP - 1.);
+            if distance >= diaphragm::CUT * radius {
+                assert!(z > FLOOR_TOP - 0.09);
+            }
+        }
+        let indices = mesh.indices().unwrap().iter().collect::<Vec<_>>();
+        for tri in indices.chunks_exact(3) {
+            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(p[i]));
+            assert!((b - a).cross(c - a).z > 0.);
+        }
+    }
+}
+
+#[test]
+fn illuminated_arch_and_pipe_bevels_face_the_play_camera() {
+    let mut mesh = MeshBuilder::default();
+    let path = [Vec2::ZERO, Vec2::new(27., 0.)];
+    moulding(&mut mesh, &path, 2., 6., false);
+    let mesh = mesh.build();
+    let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        panic!("positions")
+    };
+    let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
+        panic!("surfaces")
+    };
+    assert!(uv.contains(&foundry::LAMP));
+    assert!(p.iter().any(|v| v[2] > 6.));
+    assert!(p.iter().all(|v| v[2] > 0.));
+    let indices = mesh.indices().unwrap().iter().collect::<Vec<_>>();
+    for tri in indices.chunks_exact(3) {
+        let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(p[i]));
+        assert!((b - a).cross(c - a).z >= -1e-6);
+    }
 }

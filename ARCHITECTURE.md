@@ -133,7 +133,11 @@ collectibles. Cyan marks active equipment and red warns of danger.
 - `render/deck` merges runs of ground, keeping the voids. Circular speaker
   diaphragms replace the old compass inlays. A distance field selects
   open rooms, then a second check rejects discs touching a wedge, wall or
-  void. The shallow relief lies below every gameplay sprite and light layer.
+  void. The deck splits only where it crosses a speaker well. The lowered
+  backing covers the same ground. Its corners sit under the speaker rim.
+- `render/diaphragm` revolves a section through the cone, suspension,
+  collar and domed cap. Six ceramic shoes and inset lights fit around
+  the opening. The entire assembly stays beneath the driving plane.
 - `render/wall_outline` joins collinear edges, including diagonal faces.
   `render/deck` rounds the trim around these contours with quadratic curves.
   Wall bases and the outline itself stay at the contact edges.
@@ -147,17 +151,19 @@ collectibles. Cyan marks active equipment and red warns of danger.
   be joined, even when neighbours collapse first.
 - `render/resonator` lofts the selected sections into shared meshes with
   matching cross sections at the joins. Height, flare and material vary by
-  part. Ribbed pipe stacks stand above the foot of a wall and loose cables
-  sit below the driving plane. Large decks are partitioned into 32-unit
+  part. Ceramic arches roll over the wall crest. Open half-pipes have
+  flared feet, turned lips and recessed mouths. The socket determines
+  the number of tubes that can fit across a bay. Loose cables lie beneath
+  the driving plane. Large decks are partitioned into 32-unit
   regions for frustum culling. Bounds include entire triangles at a seam.
 
 ### Materials and effects
 
-- `render/foundry` uses one 1024 × 1024 atlas. The upper squares
-  hold painted blue enamel and the diaphragm. The facade fills rows 512–799.
-  Seven 32-pixel strips below it hold a fluted pipe and six casing finishes.
-  The shader projects brushwork at two scales in world coordinates and animates
-  the reflected light, status lamps and occasional pressure waves.
+- `render/foundry` shades the geometry with vertex colours and normals.
+  The level material uses no textures. UV.y selects the surface and
+  carries the phase of each speaker. UV.x holds the normalised radius
+  for the travelling pressure wave. A broad reflection crosses the blue
+  enamel, leaving the track clear of pattern and wear.
 - `render/particles/accents` derives sparks, drifting dust, embers and
   expanding shock fronts from the existing events and motion. These share
   one additive batch limited to 256 extra quads. Smoke has a second curling
@@ -170,7 +176,7 @@ collectibles. Cyan marks active equipment and red warns of danger.
   rectangles use physical texels. The art tests check coverage and the two
   dimensions of every replacement. Imported maps, masks for the light bake,
   the white pixel and gradient lookups keep their original data.
-- Menu artwork and the atlas material sources were generated for this
+- The menu backdrop was generated for this
   project. The vehicle, prop, effects and interface sprites use original
   procedural artwork. The images live alongside the renderer and menu so
   content imports leave them intact.

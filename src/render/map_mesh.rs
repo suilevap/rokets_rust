@@ -57,13 +57,17 @@ impl MeshBuilder {
 
     /// A section of an indexed strip. Only a new cross section is
     /// uploaded at each bend, irrespective of the number of bevels.
-    pub(super) fn vertex(&mut self, p: Vec3, n: Vec3, uv: [f32; 2]) -> u32 {
+    pub(super) fn vertex(&mut self, p: Vec3, n: Vec3, paint: Vec3, uv: [f32; 2]) -> u32 {
         let index = self.positions.len() as u32;
         self.positions.push(p.to_array());
         self.normals.push(n.to_array());
-        self.colors.push([1.0; 4]);
+        self.colors.push(paint.extend(1.).to_array());
         self.uvs.push(uv);
         index
+    }
+
+    pub(super) fn triangle(&mut self, a: u32, b: u32, c: u32) {
+        self.indices.extend_from_slice(&[a, b, c]);
     }
 
     pub(super) fn connect(&mut self, a: u32, b: u32) {
@@ -279,7 +283,7 @@ fn build_walls(grid: &MapGrid, light: &LightMap, cell: f32) -> Mesh {
                         wall_side_color(lit[a], h),
                         wall_side_color(lit[b], h),
                     ],
-                    foundry::face(pb * cell, pa * cell),
+                    foundry::FACE,
                 );
             }
         }
@@ -332,7 +336,7 @@ fn build_walls(grid: &MapGrid, light: &LightMap, cell: f32) -> Mesh {
                     wall_side_color(lit[c], h),
                     wall_side_color(lit[a], h),
                 ],
-                foundry::face(corners[a] * cell, corners[c] * cell),
+                foundry::FACE,
             );
         }
     }
