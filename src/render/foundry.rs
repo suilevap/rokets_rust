@@ -31,6 +31,10 @@ impl Default for Foundry {
 
 impl Material for Foundry {
     fn fragment_shader() -> ShaderRef {
+        Self::vertex_shader()
+    }
+
+    fn vertex_shader() -> ShaderRef {
         AssetPath::from_path_buf(embedded_path!("foundry.wesl"))
             .with_source("embedded")
             .into()
@@ -51,6 +55,14 @@ pub(super) const FACE: [[f32; 2]; 4] = [[0.0, 0.0]; 4];
 pub(super) const METAL: [f32; 2] = [0., 1.];
 pub(super) const LAMP: [f32; 2] = [0., 2.];
 pub(super) const CONE: f32 = 3.;
+pub(super) const BUS: f32 = 10.;
+
+// The opaque hardware repurposes vertex alpha as a motion selector.
+// UV carries a pivot offset, or a phase and stroke for the pistons.
+pub(super) const IMPELLER: f32 = 2.;
+pub(super) const COOLER: f32 = 3.;
+pub(super) const PISTON: f32 = 4.;
+pub(super) const ARC: f32 = 5.;
 
 // Linear colours, shared by the wall profiles and speaker assemblies.
 pub(super) const INK: Vec3 = Vec3::new(0.006, 0.015, 0.024);

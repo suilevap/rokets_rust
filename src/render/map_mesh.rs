@@ -17,6 +17,11 @@ use crate::units::from_cs_rotation;
 
 /// The void visible under the deck, also the foot of the outland.
 pub const BACKGROUND: [f32; 3] = [0.025, 0.059, 0.078];
+/// Keep the baked XNA mesh as a low plinth. The shell and contact
+/// outlines scale together at draw time. The factory above has its own
+/// silhouette, independent of the map's wall heights and physics.
+pub(super) const PLINTH_SCALE: f32 = 0.19;
+
 /// Reference height for the face fade in `Primitive3d.InitPositionWithLight`.
 const WALL_FADE_HEIGHT: f32 = 8.0;
 #[derive(Default)]
@@ -66,6 +71,12 @@ impl MeshBuilder {
         index
     }
 
+    pub(super) fn moving(&mut self, p: Vec3, n: Vec3, paint: Vec3, data: Vec2, motion: f32) -> u32 {
+        let i = self.vertex(p, n, paint, data.to_array());
+        self.colors[i as usize][3] = motion;
+        i
+    }
+
     pub(super) fn triangle(&mut self, a: u32, b: u32, c: u32) {
         self.indices.extend_from_slice(&[a, b, c]);
     }
@@ -76,7 +87,7 @@ impl MeshBuilder {
     }
 
     /// Keep small maps in one draw. On large maps let Bevy frustum-cull
-    /// the detailed pipework. A triangle belongs to exactly one region by
+    /// the factory buildings. A triangle belongs to exactly one region by
     /// its centre, but each region's bounds include the complete triangles.
     pub(super) fn sections(self) -> Vec<Mesh> {
         if self.positions.len() < 32_768 {

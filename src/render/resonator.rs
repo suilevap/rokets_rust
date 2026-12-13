@@ -1,7 +1,8 @@
 //! The acoustic equipment on the ruins of the station. Fit continuous
-//! waveguides, junctions and banks of tuning pipes to Primitive3d contours.
+//! waveguides, junctions and factory buildings to Primitive3d contours.
 //! Everything is batched with the deck and only built once per map.
 use super::{
+    factory,
     foundry::{BLUE, BRASS, CYAN, INK, IVORY, LAMP, METAL, STEEL},
     layers::FLOOR_TOP,
     map_mesh::MeshBuilder,
@@ -258,94 +259,45 @@ impl Bay {
             [LAMP; 4],
         );
     }
-
-    /// A bank of open half-pipes seated against the wall. Each tube has
-    /// a flared foot, a turned lip and a recessed, dark mouth. The tube
-    /// count follows the outgoing socket, even at a fork.
-    fn pipes(&self, mesh: &mut MeshBuilder, height: f32, width: f32, part: Part) {
-        let length = self.a.at.distance(self.b.at);
-        let total = match part.outlet {
-            Socket::Twin => 3,
-            Socket::Single => 2,
-            Socket::Closed => return,
-        };
-        let count = total.min((length / 0.95).floor() as usize).max(1);
-        let axis = (self.b.at - self.a.at).normalize();
-        let out = axis.perp();
-        let seed = self.a.at.dot(Vec2::new(3.1, 1.8));
-        let span = 0.72 / count as f32;
-        let radius = length * span * 0.48;
-        let depth = (width * 0.82).min(radius);
-        for i in 0..count {
-            let centre = self.section(0.26 + span * (i as f32 + 0.5)).at;
-            let top = height * (0.71 + 0.16 * (seed + i as f32 * 1.3).sin());
-            let bottom = height * 0.035;
-            let span_z = top - bottom;
-            let bronze = if i == 1 { BRASS } else { BRASS * 0.78 };
-            let hub = mesh.vertex(centre.extend(top - span_z * 0.29), Vec3::Z, INK, METAL);
-            let mut prev = None;
-            for j in 0..=4 {
-                let (s, c) = (std::f32::consts::PI * j as f32 / 4.).sin_cos();
-                let offset = axis * (c * radius) + out * (s.max(0.) * depth);
-                let n = (axis * c + out * s).normalize();
-                let sheen = [0.25, 0.74, 1.23, 0.61, 0.24][j];
-                // A slanted cut at the lip exposes the inside of the bell.
-                let lip = top - s * span_z * 0.16;
-                let mut base = 0;
-                for (k, (scale, z, normal, color)) in [
-                    (1., bottom, n.extend(0.2), INK),
-                    (0.99, bottom + span_z * 0.12, n.extend(0.39), STEEL),
-                    (0.89, bottom + span_z * 0.17, n.extend(1.3), IVORY),
-                    (0.86, bottom + span_z * 0.205, n.extend(0.4), INK),
-                    (0.84, bottom + span_z * 0.29, n.extend(0.1), INK),
-                    (0.82, bottom + span_z * 0.325, n.extend(0.4), bronze),
-                    (0.78, lip - span_z * 0.07, n.extend(0.06), bronze),
-                    (0.76, lip, n.extend(0.77), IVORY),
-                    (0.55, lip, Vec3::Z, BRASS),
-                    (0.52, lip - span_z * 0.1, (-n).extend(0.21), INK),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let p = (centre + offset * scale).extend(z);
-                    let index = mesh.vertex(p, normal.normalize(), color * sheen, METAL);
-                    if k == 0 {
-                        base = index;
-                    } else if let Some(a) = prev {
-                        mesh.connect(a + k as u32 - 1, index - 1);
-                    }
-                }
-                if let Some(a) = prev {
-                    mesh.triangle(a + 9, base + 9, hub);
-                }
-                prev = Some(base);
-            }
-        }
-    }
 }
-
 pub(super) fn assemble(
     mesh: &mut MeshBuilder,
     bays: &[Bay],
-    width: f32,
     height: f32,
     foot: bool,
     closed: bool,
+    grid: &crate::map::grid::MapGrid,
+    cell: f32,
 ) {
+    let width = (0.27 * cell).min(0.85);
     let Some(first) = bays.first() else { return };
     let seed = first.a.at.x.to_bits().rotate_left(7)
         ^ first.a.at.y.to_bits().rotate_right(4)
         ^ bays.len() as u32;
     let elbows: Vec<_> = bays.iter().map(|b| b.elbow).collect();
     let parts = wave::collapse(&elbows, closed, seed);
+    let length: f32 = bays.iter().map(|bay| bay.a.at.distance(bay.b.at)).sum();
+    let frequency = (length / 14.).round().max(1.) / length;
+    let mut distance = 0.;
     for (bay, part) in bays.iter().zip(parts) {
         bay.guide(mesh, part, width, height, foot);
-        if foot && !bay.elbow && part.outlet == Socket::Closed {
-            bay.cables(mesh, width);
-        }
-        if !foot && !bay.elbow && height > 0.7 {
-            bay.arch(mesh, height, width, part.outlet == Socket::Closed);
-            bay.pipes(mesh, height, width, part);
+        if foot {
+            let end = distance + bay.a.at.distance(bay.b.at);
+            factory::bus(
+                mesh,
+                [(bay.a.at, bay.a.out), (bay.b.at, bay.b.out)],
+                width,
+                [distance * frequency, end * frequency],
+            );
+            distance = end;
+            if !bay.elbow && part.outlet == Socket::Closed {
+                bay.cables(mesh, width);
+            }
+        } else if !bay.elbow {
+            if height > 0.46 {
+                bay.arch(mesh, height, width, part.outlet == Socket::Closed);
+            }
+            factory::build(mesh, grid, cell, bay.a.at, bay.b.at, height, part);
         }
     }
 }

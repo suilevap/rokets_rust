@@ -173,7 +173,7 @@ pub(super) fn build(grid: &MapGrid, cell: f32, trim: Option<&mut MeshBuilder>) -
         .collect();
 
     if let Some(trim) = trim {
-        sweep(trim, &lines, &previous, &next, cell);
+        sweep(trim, &lines, &previous, &next, cell, grid);
     }
 
     let world = |p: Vec2| Vec2::new(p.x * cell, -p.y * cell);
@@ -217,6 +217,7 @@ fn sweep(
     prev: &[Option<usize>],
     next: &[Option<usize>],
     cell: f32,
+    grid: &MapGrid,
 ) {
     let mut visited = vec![false; lines.len()];
     let starts = (0..lines.len()).filter(|&i| prev[i].is_none());
@@ -247,6 +248,13 @@ fn sweep(
             }
         }
         let line = &lines[first];
-        deck::moulding(mesh, &path, cell, line.z, line.foot);
+        deck::moulding(
+            mesh,
+            &path,
+            cell,
+            line.z * super::map_mesh::PLINTH_SCALE,
+            line.foot,
+            grid,
+        );
     }
 }

@@ -17,6 +17,7 @@ mod wave;
 pub mod dirty_lens;
 pub mod effect_canvas;
 mod foundry;
+mod factory;
 pub mod frozen_glass;
 pub mod layers;
 pub mod glow;
@@ -79,10 +80,12 @@ fn spawn_map_meshes(
     let (floor, walls, outline) = map_mesh::build_level(&map);
     let material = plates.add(foundry::Foundry::default());
     for section in floor.sections() {
+        let bounds = factory::motion_bounds(&section);
         commands.spawn((
             Name::new("Resonator deck"),
             MapEntity,
             Mesh3d(meshes.add(section)),
+            bounds,
             MeshMaterial3d(material.clone()),
             Transform::default(),
         ));
@@ -114,6 +117,7 @@ fn spawn_map_meshes(
         MeshMaterial3d(materials.add(light)),
         transform,
     ));
+    let plinth = Transform::from_scale(Vec3::new(1., 1., map_mesh::PLINTH_SCALE));
     commands.spawn((
         Name::new("Wall outline"),
         MapEntity,
@@ -122,13 +126,13 @@ fn spawn_map_meshes(
             color: LinearRgba::BLACK,
             camera_offset: wall_outline::LIFT,
         })),
-        Transform::default(),
+        plinth,
     ));
     commands.spawn((
         Name::new("Walls mesh"),
         MapEntity,
         Mesh3d(meshes.add(walls)),
         MeshMaterial3d(material),
-        Transform::default(),
+        plinth,
     ));
 }

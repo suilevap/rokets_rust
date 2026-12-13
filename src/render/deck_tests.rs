@@ -67,7 +67,7 @@ fn both_sides_of_a_sharp_bend_face_the_camera() {
     let path = [Vec2::ZERO, Vec2::X, Vec2::Y];
     for foot in [false, true] {
         let mut mesh = MeshBuilder::default();
-        moulding(&mut mesh, &path, 1., 2., foot);
+        moulding(&mut mesh, &path, 1., 2., foot, &room("..."));
         let mesh = mesh.build();
         let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
@@ -175,10 +175,10 @@ fn speaker_has_a_deep_cone_a_flush_lip_and_no_back_facing_or_collapsed_faces() {
 }
 
 #[test]
-fn illuminated_arch_and_pipe_bevels_face_the_play_camera() {
+fn illuminated_arch_and_factory_bevels_face_the_play_camera() {
     let mut mesh = MeshBuilder::default();
-    let path = [Vec2::ZERO, Vec2::new(27., 0.)];
-    moulding(&mut mesh, &path, 2., 6., false);
+    let path = [Vec2::new(27., 0.), Vec2::ZERO];
+    moulding(&mut mesh, &path, 2., 6., false, &room(&".".repeat(27)));
     let mesh = mesh.build();
     let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
         panic!("positions")
@@ -227,4 +227,70 @@ fn full_width_floor_panels_do_not_expand_the_bounds_of_nearby_fittings() {
         }
     }
     assert_eq!(wide, 1);
+}
+
+#[test]
+fn electrical_pulses_cross_the_elbows_and_wrap_without_a_phase_jump() {
+    let path = [
+        Vec2::ZERO,
+        Vec2::new(0., 6.),
+        Vec2::splat(6.),
+        Vec2::new(6., 0.),
+        Vec2::ZERO,
+    ];
+    let mut mesh = MeshBuilder::default();
+    moulding(
+        &mut mesh,
+        &path,
+        2.,
+        0.,
+        true,
+        &room(&["......"; 6].join("\n")),
+    );
+    let mesh = mesh.build();
+    let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
+        panic!("surface selectors")
+    };
+    let mut phase = 0.;
+    let pulse: Vec<_> = uv
+        .iter()
+        .filter_map(|&[u, s]| (s == foundry::BUS).then_some(u))
+        .collect();
+    assert!(pulse.len() > path.len() * 4);
+    for q in pulse.chunks_exact(4) {
+        assert_eq!([q[0], q[3]], [phase, phase]);
+        assert_eq!(q[1], q[2]);
+        assert!(q[1] > phase);
+        phase = q[1];
+    }
+    assert!((phase - phase.round()).abs() < 0.00001);
+}
+
+#[test]
+fn machinery_only_fills_the_wall_side_of_a_street_facing_bay() {
+    use super::super::{
+        factory,
+        wave::{Part, Socket},
+    };
+    let part = Part {
+        inlet: Socket::Closed,
+        outlet: Socket::Closed,
+    };
+    let grid = room("...\n###\n...");
+    let a = Vec2::new(0., -2.);
+    let b = Vec2::new(6., -2.);
+    let mut mesh = MeshBuilder::default();
+    factory::build(&mut mesh, &grid, 2., b, a, 1., part);
+    assert_eq!(mesh.build().count_vertices(), 0);
+
+    let mut mesh = MeshBuilder::default();
+    factory::build(&mut mesh, &grid, 2., a, b, 1., part);
+    let mesh = mesh.build();
+    let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        panic!("factory positions")
+    };
+    assert!(!p.is_empty());
+    // Two opposing facades can share a cell. Only the glazing projects
+    // towards the street, by less than the width of the outline.
+    assert!(p.iter().all(|v| (-3.0..=-1.98).contains(&v[1])));
 }

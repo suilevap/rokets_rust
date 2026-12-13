@@ -165,11 +165,17 @@ fn halls(grid: &MapGrid, cell: f32) -> Vec<(Vec2, f32)> {
 /// Sweep a curved gutter on the floor side and a raised cornice on the
 /// solid side of a wall. The offset profile follows the tangent through
 /// quadratic bends. Never displace the base of the wall itself.
-pub(super) fn moulding(mesh: &mut MeshBuilder, path: &[Vec2], cell: f32, height: f32, foot: bool) {
+pub(super) fn moulding(
+    mesh: &mut MeshBuilder,
+    path: &[Vec2],
+    cell: f32,
+    height: f32,
+    foot: bool,
+    grid: &MapGrid,
+) {
     let world = |p: Vec2| p * Vec2::new(cell, -cell);
     let n = path.len() - 1;
     let closed = path[0] == path[n];
-    let width = (0.27 * cell).min(0.85);
     let bend = (0.38 * cell).min(1.15);
     let mut last = None;
     let mut bays = Vec::new();
@@ -222,7 +228,7 @@ pub(super) fn moulding(mesh: &mut MeshBuilder, path: &[Vec2], cell: f32, height:
             false,
         );
     }
-    resonator::assemble(mesh, &bays, width, height, foot, closed);
+    resonator::assemble(mesh, &bays, height, foot, closed, grid, cell);
 }
 
 #[cfg(test)]

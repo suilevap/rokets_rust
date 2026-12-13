@@ -164,6 +164,14 @@ pub(super) fn build(mesh: &mut MeshBuilder, centre: Vec2, radius: f32) {
         phase,
     };
     speaker.bowl(mesh);
+    // A slow centrifugal impeller spans the gap between suspension and
+    // cap. Its swept tips stay beneath all gameplay sprites.
+    super::factory::wheel(
+        mesh,
+        centre.extend(FLOOR_TOP - 0.16),
+        radius * 0.58,
+        super::foundry::IMPELLER,
+    );
     for i in 0..SECTORS {
         let angle = i as f32 * STEP + 0.2;
         speaker.shoe(mesh, angle, false);

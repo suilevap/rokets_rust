@@ -121,8 +121,8 @@ main
 ## The abandoned acoustic station
 
 The player drives through a resonator array long after an unexplained
-shutdown. Ivory ceramic arches, severed cables and fluted brass pipework
-surround a few live instruments. Ivory and amber pick out the car and
+shutdown. Banks of pumps still run beneath the mill stacks. Electric
+arcs jump between ceramic insulators above severed cables. Ivory and amber pick out the car and
 collectibles. Cyan marks active equipment and red warns of danger.
 
 ### Geometry
@@ -130,6 +130,10 @@ collectibles. Cyan marks active equipment and red warns of danger.
 - Map generation, lighting inputs, wall heights, rectangular colliders
   and corner triangles still come from the original pipeline. The renderer
   reads that result once. Its meshes never feed back into physics or AI.
+  A Z scale of 0.19 turns the original wall shell and its outline into
+  foundations. The buildings above them vary in height independently.
+  Both the grid for lighting and the contact edges retain their old XY
+  coordinates.
 - `render/deck` merges runs of ground, keeping the voids. Circular speaker
   diaphragms replace the old compass inlays. A distance field selects
   open rooms, then a second check rejects discs touching a wedge, wall or
@@ -151,11 +155,17 @@ collectibles. Cyan marks active equipment and red warns of danger.
   be joined, even when neighbours collapse first.
 - `render/resonator` lofts the selected sections into shared meshes with
   matching cross sections at the joins. Height, flare and material vary by
-  part. Ceramic arches roll over the wall crest. Open half-pipes have
-  flared feet, turned lips and recessed mouths. The socket determines
-  the number of tubes that can fit across a bay. Loose cables lie beneath
-  the driving plane. Large decks use 16-unit regions for frustum
-  culling. Bounds include entire triangles at a seam. Triangles spanning
+  part. Ceramic arches roll over the plinth. Loose cables lie beneath
+  the driving plane. An integral number of pulses runs along each
+  floor conduit so the current crosses the closing seam smoothly.
+- `render/factory` uses the socket pair and space behind each facade
+  to place mills, pump banks, cooling fans and electrical substations.
+  Narrow dividers share their depth between opposing buildings. Stacks,
+  chamfered setbacks and inset galleries give each roof its silhouette.
+  The speaker wells house slow impellers with eight curved blades.
+- Large decks use 16-unit regions for frustum culling. Bounds include
+  entire triangles at a seam and the full travel of blades, piston heads
+  and arcs, even when one moving part spans regions. Triangles spanning
   more than six units horizontally or vertically on the map share a
   separate batch so their bounds cannot keep distant fittings in view.
 
@@ -166,6 +176,12 @@ collectibles. Cyan marks active equipment and red warns of danger.
   carries the phase of each speaker. UV.x holds the normalised radius
   for the travelling pressure wave. A broad reflection crosses the blue
   enamel, leaving the track clear of pattern and wear.
+- Moving hardware shares these opaque draw calls. Vertex alpha identifies
+  the motion. UVs encode the arm from a shaft, the phase and travel of a
+  piston, or the position and phase of a discharge. The vertex shader
+  rotates the blades and their normals, offsets the pistons and bends
+  electrical ribbons between fixed terminals. Each ribbon clips out
+  between bursts. No per-frame mesh updates are needed.
 - `render/particles/accents` derives sparks, drifting dust, embers and
   expanding shock fronts from the existing events and motion. These share
   one additive batch limited to 256 extra quads. Smoke has a second curling
