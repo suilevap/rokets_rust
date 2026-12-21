@@ -7,12 +7,18 @@
 //! is the part that knows the app.
 //!
 //! - [`Navigation`]: the graph, built from the grid by `game.rs` as the map
-//!   is loaded (the distance field the graph is cut from is
-//!   [`MapGrid::chamfer_distance`](crate::map::grid::MapGrid::chamfer_distance),
-//!   the one the light and the walls use: C#'s `CreateDistanceField`). It is
-//!   shared (an `Arc` around a lock): the trees' blackboards ask it for paths
-//!   from inside a tick, doors close and open links in it and an area's
-//!   weight can change.
+//!   is loaded, and beside it the player's, over all floor (new in the
+//!   port: C# kept enemies off floor its map's picture leaves out of
+//!   navigation, and its player was a person; the port's planner drives
+//!   the player and needs it). What is in the world (doors, teleports,
+//!   bombs, pads) goes into both; how the map steers its enemies (the
+//!   picture's alpha, `ChangeAreaWeight`) only into the AI's. The distance
+//!   field the graphs are cut from
+//!   is [`MapGrid::chamfer_distance`](crate::map::grid::MapGrid::chamfer_distance),
+//!   the one the light and the walls use: C#'s `CreateDistanceField`. Every
+//!   change goes to both. It is shared (an `Arc` around a lock): the
+//!   trees' blackboards ask it for paths from inside a tick, doors close
+//!   and open links in it and an area's weight can change.
 //! - The map's bombs (an [`Explosive`] set off by a touch) are the graph's
 //!   [`Hazard`]s, kept up to date as they appear and go off
 //!   ([`NavGraph::set_hazards`]): paths go round them. New in the port.
@@ -21,10 +27,11 @@
 //!   is dear. New in the port; it is every car's search, the player's
 //!   planner and the enemies' alike.
 //! - `ChangeAreaWeight(area, weight)` (`ActionRunner.ChangeAreaWeightRun`,
-//!   `MapManager.SetAreaWeight`): every node in the rectangle (map cells, y
-//!   down; its edges count) takes the weight, which multiplies the length of
-//!   the links it leaves and of the way to and from it, so searches avoid (or
-//!   prefer) the area. A path already made is not changed.
+//!   `MapManager.SetAreaWeight`), the AI's graph only: every node in the
+//!   rectangle (map cells, y down; its edges count) takes the weight, which
+//!   multiplies the length of the links it leaves and of the way to and from
+//!   it, so searches avoid (or prefer) the area. A path already made is not
+//!   changed.
 //! - `SetPath(item, path, closed, type)`: gives the car's tree a path to
 //!   follow (`Path`, what `MoveBase` follows) or to patrol (`PatrolPath`).
 //!   The points are map cells, y down, turned into world points as
@@ -63,29 +70,58 @@ use avian2d::prelude::{Collider, ColliderAabb};
 use crate::boost::Booster;
 use crate::units::CellSize;
 
-/// The map's [`NavGraph`], shared.
+/// The map's [`NavGraph`]s, shared: the AI's, as C# built it, and the
+/// player's over all floor ([`NavGraph::from_grid_all_floor`]). A handle
+/// reads one of them (the AI's unless made by [`for_player`](Self::for_player))
+/// and changes both.
 #[derive(Resource, Clone, Debug)]
-pub struct Navigation(Arc<RwLock<NavGraph>>);
+pub struct Navigation {
+    ai: Arc<RwLock<NavGraph>>,
+    player: Arc<RwLock<NavGraph>>,
+    for_player: bool,
+}
 
 impl Navigation {
-    /// Wraps a graph.
+    /// Wraps a graph, the player's as well as the AI's.
     pub fn new(graph: NavGraph) -> Navigation {
-        Navigation(Arc::new(RwLock::new(graph)))
+        Navigation::with_player(graph.clone(), graph)
     }
 
-    /// The graph of a map (`_navigation.BuildFromDistanceField`).
+    /// Wraps the AI's graph and the player's.
+    pub fn with_player(ai: NavGraph, player: NavGraph) -> Navigation {
+        Navigation { ai: Arc::new(RwLock::new(ai)), player: Arc::new(RwLock::new(player)), for_player: false }
+    }
+
+    /// The graphs of a map (`_navigation.BuildFromDistanceField`, and the
+    /// player's over all floor).
     pub fn build(grid: &MapGrid, cell: CellSize) -> Navigation {
-        Navigation::new(NavGraph::from_grid(grid, cell.0))
+        Navigation::with_player(NavGraph::from_grid(grid, cell.0), NavGraph::from_grid_all_floor(grid, cell.0))
+    }
+
+    /// The same graphs, read as the player's car: its ways cross the floor
+    /// the map keeps enemies off.
+    pub fn for_player(&self) -> Navigation {
+        Navigation { for_player: true, ..self.clone() }
     }
 
     /// Reads the graph.
     pub fn read<R>(&self, f: impl FnOnce(&NavGraph) -> R) -> R {
-        f(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+        let graph = if self.for_player { &self.player } else { &self.ai };
+        f(&graph.read().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Changes the graph (a door's links, an area's weight).
-    pub fn write<R>(&self, f: impl FnOnce(&mut NavGraph) -> R) -> R {
-        f(&mut self.0.write().unwrap_or_else(PoisonError::into_inner))
+    /// Changes both graphs alike, for what is in the world (a door's links,
+    /// a teleport, bombs, pads); what the AI's change gives back is
+    /// returned.
+    pub fn write<R>(&self, mut f: impl FnMut(&mut NavGraph) -> R) -> R {
+        f(&mut self.player.write().unwrap_or_else(PoisonError::into_inner));
+        f(&mut self.ai.write().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Changes the AI's graph only, for how the map steers its enemies (an
+    /// area's weight): the player goes where the floor lets it.
+    pub fn write_ai<R>(&self, f: impl FnOnce(&mut NavGraph) -> R) -> R {
+        f(&mut self.ai.write().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// `MapManager.GetPath`: the way from one world point to another.
@@ -154,7 +190,7 @@ fn track_hazards(
         .map(|(t, _, c)| Hazard { at: t.translation.truncate(), radius: thing_radius(c) })
         .collect();
     debug!("navigation: {} hazards", hazards.len());
-    navigation.write(|g| g.set_hazards(hazards));
+    navigation.write(|g| g.set_hazards(hazards.clone()));
 }
 
 /// Keeps the graph's [`Push`]es to the map's boost pads ([`Booster`]): their
@@ -178,7 +214,7 @@ fn track_pushes(
         .map(|(t, aabb)| Push { min: aabb.min, max: aabb.max, dir: (t.rotation * Vec3::X).truncate().normalize_or_zero() })
         .collect();
     debug!("navigation: {} boost pads", pushes.len());
-    navigation.write(|g| g.set_pushes(pushes));
+    navigation.write(|g| g.set_pushes(pushes.clone()));
 }
 
 /// `NavGraph.Draw`: the links, and the nodes a path crosses straight.
@@ -248,6 +284,6 @@ fn change_area_weight(In(run): In<Run<ChangeAreaWeight>>, navigation: Res<Naviga
     let area = run.data.area;
     let top_left = map.world(area.x as f32, area.y as f32);
     let bottom_right = map.world((area.x + area.w) as f32, (area.y + area.h) as f32);
-    navigation.write(|graph| graph.set_weight(run.data.weight, top_left.min(bottom_right), top_left.max(bottom_right)));
+    navigation.write_ai(|graph| graph.set_weight(run.data.weight, top_left.min(bottom_right), top_left.max(bottom_right)));
     true
 }

@@ -121,6 +121,23 @@ fn separate_rooms_have_no_path() {
 }
 
 #[test]
+fn a_teleport_joins_rooms_one_way_unless_it_goes_back() {
+    let g = grid("\n*******\n*.*...*\n*.*...*\n*******\n");
+    let (hole, target) = (at(1.0, 2.0), at(4.0, 1.0));
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    nav.link_teleport(hole, target, false);
+    let path = nav.get_path(at(1.0, 1.0), at(5.0, 2.0)).expect("through the teleport");
+    let points = path.points();
+    let jump = points.windows(2).position(|w| w[0] == hole && w[1] == target);
+    assert!(jump.is_some(), "the way goes into the hole and on from its target: {points:?}");
+    assert!(nav.get_path(at(5.0, 2.0), at(1.0, 1.0)).is_none(), "no way back");
+
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    nav.link_teleport(hole, target, true);
+    assert!(nav.get_path(at(5.0, 2.0), at(1.0, 1.0)).is_some(), "a back teleport leads back");
+}
+
+#[test]
 fn a_crossing_between_areas_is_crossed_straight() {
     let g = grid(TWO_ROOMS);
     let nav = NavGraph::from_grid(&g, 1.0);
@@ -324,18 +341,24 @@ fn linked_points_can_be_blocked_and_the_path_says_so() {
     }
     let closed = nav.get_path(a, b).expect("the search ignores a closed door");
     assert_eq!(closed.blockers(), &[Some(Blocker(7))]);
+    // Opened again by what blocks them, as a door does.
+    nav.set_links_of(Blocker(7), 1.0, false);
+    assert!(nav.get_path(a, b).expect("open again").blockers().is_empty());
     // One way: only one link.
     assert_eq!(nav.link_points(at(1.0, 1.0), at(8.0, 3.0), true, None).len(), 1);
 }
 
 #[test]
-fn a_door_in_an_area_with_no_nodes_leads_nowhere() {
-    // `LinkPoints` joins its points to the nodes of their areas only; two
-    // rooms that have none stay unreachable, as in C#.
+fn a_door_between_rooms_with_no_nodes_leads_through() {
+    // Neither room has a node of its own; the door's ends become theirs.
+    // C# only linked them to the rooms' nodes, so no way went through.
     let g = grid("\n*********\n*...*...*\n*...*...*\n*********\n");
     let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (a, b) = (at(1.0, 1.0), at(6.0, 1.0));
+    assert!(nav.get_path(a, b).is_none());
     nav.link_points(at(3.0, 1.0), at(5.0, 1.0), false, None);
-    assert!(nav.get_path(at(1.0, 1.0), at(6.0, 1.0)).is_none());
+    assert!(nav.get_path(a, b).is_some());
+    assert!(nav.get_path(b, a).is_some());
 }
 
 #[test]
@@ -637,6 +660,18 @@ fn a_point_on_floor_left_out_of_navigation_takes_the_nearest_area() {
     assert!(nav.get_nearest(at(0.0, 1.0)).is_none());
 }
 
+/// Two rooms joined by floor the picture leaves out of navigation.
+const HIDDEN_CORRIDOR: &str = "\n**************\n*...,,,,,,...*\n*...,,,,,,...*\n**************\n";
+
+#[test]
+fn only_the_players_graph_crosses_floor_left_out_of_navigation() {
+    let g = grid_with_bay(HIDDEN_CORRIDOR);
+    let (west, east) = (at(1.0, 1.0), at(12.0, 2.0));
+    assert!(NavGraph::from_grid(&g, 1.0).get_path(west, east).is_none(), "the AI's has no way");
+    let path = NavGraph::from_grid_all_floor(&g, 1.0).get_path(west, east).expect("the player's has");
+    assert!(path.points().iter().all(|&p| free(&g, p)), "{:?}", path.points());
+}
+
 #[test]
 fn a_leg_over_a_pad_the_wrong_way_goes_round_it_within_one_area() {
     let g = grid(OPEN_ROOM);
@@ -653,4 +688,15 @@ fn a_leg_over_a_pad_the_wrong_way_goes_round_it_within_one_area() {
     // Going west the pad throws the car its own way: straight over it.
     let back = nav.get_path_for(east, west, 1.0).unwrap();
     assert_eq!(back.points(), [east, west]);
+}
+
+#[test]
+fn area_weights_steer_only_the_ais_graph() {
+    use tilerider::ai::Navigation;
+    let g = grid(PILLAR);
+    let nav = Navigation::with_player(NavGraph::from_grid(&g, 1.0), NavGraph::from_grid_all_floor(&g, 1.0));
+    let weights = |n: &Navigation| n.read(|g| g.nodes().iter().map(|n| n.weight).fold(1.0f32, f32::max));
+    nav.write_ai(|g| g.set_weight(5.0, Vec2::new(0.0, -7.0), Vec2::new(9.0, 0.0)));
+    assert_eq!(weights(&nav), 5.0, "the AI's graph is weighted");
+    assert_eq!(weights(&nav.for_player()), 1.0, "the player's is not");
 }

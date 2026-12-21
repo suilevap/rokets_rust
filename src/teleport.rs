@@ -14,8 +14,11 @@
 //! A car or box that turns up again flashes the dirty glass
 //! (`CreateExplosionEffectUI`, see `render/dirty_lens`).
 //!
+//! Each teleport also links its hole to its target in the navigation graph,
+//! next to free, so the planner takes it as a way.
+//!
 //! Not ported: the screen flashes (`CreateCameraFlash`, the streak across
-//! the screen, the burst on arrival), navigation links.
+//! the screen, the burst on arrival).
 
 use std::f32::consts::TAU;
 
@@ -25,6 +28,7 @@ use rand::rngs::SmallRng;
 use rand::{Rng, SeedableRng};
 
 use crate::actions::{AddMapAction, CloneOf, Run, RunAction, source_id};
+use crate::ai::Navigation;
 use crate::content::actions::defs::CreateTeleport;
 use crate::controls::LocalPlayer;
 use crate::game::{GameState, LoadedMap, MapEntity, MapId};
@@ -85,6 +89,7 @@ fn create_teleport(
     In(run): In<Run<CreateTeleport>>,
     map: Res<LoadedMap>,
     quad: Res<UnitQuad>,
+    nav: Option<Res<Navigation>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut commands: Commands,
 ) -> bool {
@@ -96,6 +101,11 @@ fn create_teleport(
     let mut ends = vec![(d.id, from, to)];
     if d.generate_back_teleport {
         ends.push((d.id * 10 + 1, to, from));
+    }
+    // `CreateTeleportRun`: a link for the planner from the hole to where it
+    // leads, and back for a back teleport.
+    if let Some(nav) = &nav {
+        nav.write(|g| g.link_teleport(from, to, d.generate_back_teleport));
     }
     let size = hole.size * crate::units::px(1.0) * d.scale;
     for (id, at, target) in ends {
