@@ -609,3 +609,48 @@ fn a_push_is_against_a_leg_that_crosses_it_the_other_way() {
     assert!(!p.against(at(2.0, 4.0), at(8.0, 4.0), 1.0), "beside it");
     assert!(p.against(at(2.0, 2.0), at(8.0, 2.0), 1.5), "a car's side touches it from the next row");
 }
+
+/// A corridor whose west end (`,`) the map's picture leaves out of
+/// navigation (alpha 0), as Middleware's start bay.
+fn grid_with_bay(rows: &str) -> MapGrid {
+    let xml = format!(
+        r#"<XnaContent><Asset Type="GameLibrary.MapData"><Name>T</Name><Scale>32</Scale>
+        <ImageWallTreshold>96</ImageWallTreshold>
+        <CharMapDictionary>*:#FFFF0000;.:#100000A0;,:#00FFFFFF</CharMapDictionary><CharMap>{rows}</CharMap></Asset></XnaContent>"#
+    );
+    MapGrid::build(&MapData::parse(&xml).unwrap(), None)
+}
+
+const BAY: &str = "\n************\n*,,........*\n*,,........*\n************\n";
+
+#[test]
+fn a_point_on_floor_left_out_of_navigation_takes_the_nearest_area() {
+    let g = grid_with_bay(BAY);
+    assert!(free(&g, at(1.0, 1.0)), "the bay is floor");
+    let nav = NavGraph::from_grid(&g, 1.0);
+    let (bay, far) = (at(1.0, 1.0), at(9.0, 2.0));
+    assert!(nav.get_nearest(bay).is_some(), "the corridor's area");
+    let path = nav.get_path_for(bay, far, 1.0).expect("a way out of the bay");
+    assert_eq!(path.points()[0], bay);
+    assert!(nav.get_path_for(far, bay, 1.0).is_some(), "and into it");
+    // A wall is no floor: no area from inside one.
+    assert!(nav.get_nearest(at(0.0, 1.0)).is_none());
+}
+
+#[test]
+fn a_leg_over_a_pad_the_wrong_way_goes_round_it_within_one_area() {
+    let g = grid(OPEN_ROOM);
+    let mut nav = NavGraph::from_grid(&g, 1.0);
+    let (west, east) = (at(2.0, 4.0), at(12.0, 4.0));
+    let p = pad(7.0, 4.0, Vec2::NEG_X);
+    nav.set_pushes(vec![p]);
+    let path = nav.get_path_for(west, east, 1.0).expect("a path");
+    assert!(path.gates_left() >= 2, "a way round: {:?}", path.points());
+    assert!(nearest_pass(&path, p.center()) >= p.clearance(1.0) * 0.99, "{:?}", path.points());
+    for q in path.points() {
+        assert!(free(&g, *q), "{q:?} is in a wall");
+    }
+    // Going west the pad throws the car its own way: straight over it.
+    let back = nav.get_path_for(east, west, 1.0).unwrap();
+    assert_eq!(back.points(), [east, west]);
+}
