@@ -3,17 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#061115">
   <title>TileRider</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23061115'/%3E%3Cpath fill='%23ffedc9' d='M3 6h26l-2 5h-8v15h-6V11H5z'/%3E%3Cpath fill='%236cd2c1' d='M5 14h6v3H7zm16 0h6l-2 3h-4z'/%3E%3C/svg%3E">
   <style>
-    html, body { margin: 0; height: 100%; background: #000; color: #aaa; font: 14px monospace; overflow: hidden; }
+    html, body { margin: 0; height: 100%; background: #061115; color: #ffedc9; font: 14px monospace; overflow: hidden; overscroll-behavior: none; }
     #bevy { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
-    #status { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; }
-    #build { position: fixed; right: 6px; bottom: 4px; font-size: 10px; color: #777; pointer-events: none; }
+    #status {
+      position: fixed; inset: 0; display: grid; place-content: center; text-align: center;
+      pointer-events: none; background: radial-gradient(ellipse, #123538, #061115 70%);
+    }
+    #status strong {
+      font: 700 clamp(21px, 6vw, 38px) system-ui, sans-serif; letter-spacing: .17em;
+      padding: .28em .3em .28em .47em; border-block: 1px solid #8b6c52;
+    }
+    #status span { margin-top: 1.4em; color: #9ce3db; letter-spacing: .18em; font-size: 11px; }
+    @media (prefers-reduced-motion: no-preference) {
+      #status span { animation: pulse 1.2s ease-in-out infinite alternate; }
+      @keyframes pulse { to { opacity: .4; } }
+    }
+    #build { position: fixed; right: 6px; bottom: 4px; font-size: 10px; color: #92aba9; text-shadow: 0 1px 2px #041215; pointer-events: none; }
   </style>
 </head>
 <body>
   <canvas id="bevy" tabindex="0"></canvas>
-  <div id="status">Loading…</div>
+  <div id="status" role="status"><strong>TILERIDER</strong><span>LOADING THE CHAMBER</span></div>
   <!-- CI fills in the commit and build time; a local build shows "dev". -->
   <div id="build" data-sha="__BUILD_SHA__" data-time="__BUILD_TIME__"></div>
   <script>

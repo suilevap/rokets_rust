@@ -7,10 +7,17 @@
 
 pub mod additive_light;
 pub mod animate;
+pub(crate) mod art;
 pub mod camera;
 pub mod dark_corners;
+mod deck;
+mod diaphragm;
+mod resonator;
+mod wave;
 pub mod dirty_lens;
 pub mod effect_canvas;
+mod foundry;
+mod factory;
 pub mod frozen_glass;
 pub mod layers;
 pub mod glow;
@@ -19,6 +26,7 @@ pub mod lines;
 pub mod map_mesh;
 pub mod outland;
 pub mod particles;
+mod running_lights;
 pub mod shadow;
 pub mod snow;
 pub mod spin;
@@ -34,12 +42,14 @@ pub struct RenderPlugin;
 
 impl Plugin for RenderPlugin {
     fn build(&self, app: &mut App) {
+        art::register(app);
         // `Renderer.Draw` clears to the background colour; it shows past
         // the outland's rim.
         let [r, g, b] = map_mesh::BACKGROUND;
         app.insert_resource(ClearColor(Color::srgb(r, g, b)))
             .add_plugins((
                 camera::CameraPlugin,
+                foundry::FoundryPlugin,
                 sprite::SpritePlugin,
                 lines::LinePlugin,
                 additive_light::AdditiveLightPlugin,
@@ -53,11 +63,13 @@ impl Plugin for RenderPlugin {
                 glow::GlowPlugin,
                 particles::ParticlesPlugin,
             ))
+            .add_plugins(running_lights::RunningLightsPlugin)
             .add_systems(OnEnter(GameState::Playing), spawn_map_meshes);
     }
 }
 
 fn spawn_map_meshes(
+    mut plates: ResMut<Assets<foundry::Foundry>>,
     mut commands: Commands,
     map: Res<LoadedMap>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -65,19 +77,19 @@ fn spawn_map_meshes(
     mut images: ResMut<Assets<Image>>,
     mut line_materials: ResMut<Assets<lines::LineMaterial>>,
 ) {
-    let (floor, walls) = map_mesh::build_map_meshes(&map);
-    let material = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        unlit: true,
-        ..default()
-    });
-    commands.spawn((
-        Name::new("Floor"),
-        MapEntity,
-        Mesh3d(meshes.add(floor)),
-        MeshMaterial3d(material.clone()),
-        Transform::default(),
-    ));
+    let (floor, walls, outline) = map_mesh::build_level(&map);
+    let material = plates.add(foundry::Foundry::default());
+    for section in floor.sections() {
+        let bounds = factory::motion_bounds(&section);
+        commands.spawn((
+            Name::new("Resonator deck"),
+            MapEntity,
+            Mesh3d(meshes.add(section)),
+            bounds,
+            MeshMaterial3d(material.clone()),
+            Transform::default(),
+        ));
+    }
     let outland = outland::build_outland(
         map.grid.width,
         map.grid.height,
@@ -90,7 +102,7 @@ fn spawn_map_meshes(
         Mesh3d(meshes.add(outland)),
         // Seen from inside the funnel, whichever way its quads wind.
         MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::WHITE,
+            base_color: Color::srgb(0.12, 0.27, 0.30),
             unlit: true,
             cull_mode: None,
             ..default()
@@ -105,21 +117,22 @@ fn spawn_map_meshes(
         MeshMaterial3d(materials.add(light)),
         transform,
     ));
+    let plinth = Transform::from_scale(Vec3::new(1., 1., map_mesh::PLINTH_SCALE));
     commands.spawn((
         Name::new("Wall outline"),
         MapEntity,
-        Mesh3d(meshes.add(wall_outline::build_wall_outline(&map.grid, map.cell.0))),
+        Mesh3d(meshes.add(outline)),
         MeshMaterial3d(line_materials.add(lines::LineMaterial {
             color: LinearRgba::BLACK,
             camera_offset: wall_outline::LIFT,
         })),
-        Transform::default(),
+        plinth,
     ));
     commands.spawn((
         Name::new("Walls mesh"),
         MapEntity,
         Mesh3d(meshes.add(walls)),
         MeshMaterial3d(material),
-        Transform::default(),
+        plinth,
     ));
 }
