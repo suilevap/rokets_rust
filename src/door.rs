@@ -29,7 +29,7 @@
 
 use crate::actions::{AddMapAction, MapIds, Run, RunAction};
 use crate::ai::Navigation;
-use crate::map::nav::{Blocker, LinkRef};
+use crate::map::nav::Blocker;
 use crate::content::actions::defs::{AddDoorComponent, OpenCloseDoor};
 use crate::game::{GameState, LoadedMap, MapEntity, MapId};
 use crate::render::layers::Layer;
@@ -55,9 +55,10 @@ pub struct Door {
     on_close: Option<String>,
     last_velocity: Vec2,
     hint: Option<Entity>,
-    /// The links it made in the navigation graph, and how wide it is
-    /// (`Size.Y`) and how far a closed one is (`CellSize * 32`).
-    nav_links: Vec<LinkRef>,
+    /// What its links in the navigation graphs are closed by (none when
+    /// it made none), and how wide it is (`Size.Y`) and how far a closed
+    /// one is (`CellSize * 32`).
+    nav_blocker: Option<Blocker>,
     width: f32,
     closed_cost: f32,
 }
@@ -134,22 +135,20 @@ fn add_door(
     // way across, `delta` being the facing turned a quarter (C#'s
     // `RotateLeft90` in y-down is `(y, -x)` here) by half a width and a half
     // cell; then `BreakNavigation`: the door is closed.
-    let nav_links = match (&nav, d.is_generate_nav_link) {
+    let nav_blocker = match (&nav, d.is_generate_nav_link) {
         (Some(nav), true) => {
             let delta = Vec2::new(facing.y, -facing.x) * (size.y + map.cell.0) * 0.5;
-            nav.write(|g| {
-                let links = g.link_points(pos.0 - delta, pos.0 + delta, false, Some(Blocker(e.to_bits())));
-                for link in &links {
-                    g.set_link(*link, closed_cost, true);
-                }
-                links
-            })
+            let blocker = Blocker(e.to_bits());
+            let made = nav.write(|g| {
+                let links = g.link_points(pos.0 - delta, pos.0 + delta, false, Some(blocker));
+                g.set_links_of(blocker, closed_cost, true);
+                links.len()
+            });
+            debug!("door {:?} made {} navigation links", e, made);
+            (made > 0).then_some(blocker)
         }
-        _ => Vec::new(),
+        _ => None,
     };
-    if !nav_links.is_empty() {
-        debug!("door {:?} made {} navigation links", e, nav_links.len());
-    }
     commands.entity(e).insert((
         Door {
             start: pos.0,
@@ -163,7 +162,7 @@ fn add_door(
             on_close: name(&d.action_on_close),
             last_velocity: Vec2::ZERO,
             hint,
-            nav_links,
+            nav_blocker,
             width: size.y,
             closed_cost,
         },
@@ -201,7 +200,9 @@ fn open_close(
                 // `OpenDoor`: free and as long as the door is wide;
                 // `CloseDoor`: `BreakNavigation`.
                 let (cost, blocked) = if run.data.open { (door.width, false) } else { (door.closed_cost, true) };
-                nav.write(|g| door.nav_links.iter().for_each(|l| g.set_link(*l, cost, blocked)));
+                if let Some(blocker) = door.nav_blocker {
+                    nav.write(|g| g.set_links_of(blocker, cost, blocked));
+                }
             }
             if door.fix_on_open || door.fixed {
                 commands

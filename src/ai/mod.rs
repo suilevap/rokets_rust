@@ -575,7 +575,8 @@ pub fn gather_blackboards(
             shield: shield.map_or(0, |s| s.points() as i32),
         };
         if blackboard.nav.is_none() {
-            blackboard.nav = navigation.as_deref().cloned();
+            // The player's car (the planner's orders) goes over all floor.
+            blackboard.nav = navigation.as_deref().map(|n| if players.contains(own) { n.for_player() } else { n.clone() });
         }
         if blackboard.terrain.is_none() {
             blackboard.terrain = terrain.as_deref().map(|t| t.0.clone());

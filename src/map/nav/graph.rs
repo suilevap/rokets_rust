@@ -51,6 +51,10 @@
 //! nearest area over floor within [`NEAR_AREA_CELLS`] cells
 //! ([`NavGraph::get_nearest`]): Middleware's player starts in such a bay.
 //!
+//! And: a point added to the graph (`AddPoint`: a door's or a teleport's
+//! end) is one of its area's nodes. C# only linked it to them, so from a
+//! room with no nodes of its own, a dead end, no way led out through it.
+//!
 //! And: boost pads ([`Push`], [`NavGraph::set_pushes`]) throw a car along
 //! their facing at 30 units a second, faster than it drives, so it cannot
 //! cross one the other way. A leg that crosses a pad against its facing is
@@ -382,6 +386,9 @@ impl Hazard {
 /// ([`NavGraph::get_nearest`]).
 pub const NEAR_AREA_CELLS: usize = 4;
 
+/// The length of a teleport's link (`CreateTeleportRun`).
+const TELEPORT_LINK: f32 = 0.1;
+
 /// `CenterNodeThresholdDistanceRate`.
 const CENTER_NODE_THRESHOLD_DISTANCE_RATE: f32 = 1.1;
 /// How many times a link into an opening too narrow for the car counts
@@ -417,6 +424,15 @@ impl NavGraph {
         NavGraph::build_from_distance_field(&distance, grid.width, grid.height, cell, |x, y| {
             grid.cell(x, y).is_some_and(|c| c.color.a != 0)
         })
+    }
+
+    /// The graph over all the map's floor, the cells the picture leaves out
+    /// of navigation (alpha 0) as well: the player's. New in the port: C#'s
+    /// graph was its AI's alone, and its maps keep enemies off such floor
+    /// (Unboxing's under the heavy box the player shoves aside).
+    pub fn from_grid_all_floor(grid: &MapGrid, cell: f32) -> NavGraph {
+        let distance = grid.chamfer_distance();
+        NavGraph::build_from_distance_field(&distance, grid.width, grid.height, cell, |_, _| true)
     }
 
     /// `BuildFromDistanceField(distanceField, scale, predicate)`: `distance` is
@@ -719,7 +735,9 @@ impl NavGraph {
     }
 
     /// `AddPoint`: a node at `point`, linked to every node in the area the
-    /// point is in.
+    /// point is in, and one of that area's nodes. C# left it out of the
+    /// area's list, so a search starting in a room with no nodes of its own
+    /// never found a door or teleport out of it.
     pub fn add_point(&mut self, point: Vec2) -> NodeId {
         let node = self.add_node(point);
         let known = self.nodes.len() - 1;
@@ -727,6 +745,11 @@ impl NavGraph {
             if self.in_area_of(point, &self.nodes[other]) {
                 self.link_between(node, other);
             }
+        }
+        let area = self.search_area(point);
+        if let Some(list) = self.areas.get(area).and_then(|a| a.as_ref()).map(|a| a.list) {
+            self.lists[list].push(node);
+            self.nodes[node].areas.push(area);
         }
         node
     }
@@ -749,6 +772,28 @@ impl NavGraph {
             make(self, node2, node1);
         }
         result
+    }
+
+    /// A teleport's way (`ActionRunner.CreateTeleportRun`): a node at each
+    /// end, joined to its area, and a link from `from` to `to` that costs
+    /// next to nothing (0.1), back as well when `both_ways`.
+    pub fn link_teleport(&mut self, from: Vec2, to: Vec2, both_ways: bool) {
+        let node1 = self.add_point(from);
+        let node2 = self.add_point(to);
+        self.nodes[node1].add_link(node2, TELEPORT_LINK);
+        if both_ways {
+            self.nodes[node2].add_link(node1, TELEPORT_LINK);
+        }
+    }
+
+    /// [`set_link`](Self::set_link) for every link `blocker` closes.
+    pub fn set_links_of(&mut self, blocker: Blocker, distance: f32, blocked: bool) {
+        for link in self.nodes.iter_mut().flat_map(|n| n.links.iter_mut()) {
+            if link.blocker == Some(blocker) {
+                link.distance = distance;
+                link.blocked = blocked;
+            }
+        }
     }
 
     /// Changes a link's length and whether it is blocked (what `Door`'s

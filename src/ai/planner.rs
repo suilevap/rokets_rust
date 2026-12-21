@@ -466,7 +466,9 @@ fn plan_orders(
     planner.since = 0.0;
 
     let from = at.0;
-    let nav = nav.as_deref();
+    // The player's graph: its ways cross the floor enemies keep off.
+    let nav = nav.map(|n| n.for_player());
+    let nav = nav.as_ref();
     let room = radius.map_or(0.0, |r| room_for(r.0));
     // The first shut door whose body the way crosses: most maps' doors make
     // no navigation links (`IsGenerateNavLink`), so the graph goes through
