@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#061115">
+  <title>TileRider</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23061115'/%3E%3Cpath fill='%23ffedc9' d='M3 6h26l-2 5h-8v15h-6V11H5z'/%3E%3Cpath fill='%236cd2c1' d='M5 14h6v3H7zm16 0h6l-2 3h-4z'/%3E%3C/svg%3E">
+  <style>
+    html, body { margin: 0; height: 100%; background: #061115; color: #ffedc9; font: 14px monospace; overflow: hidden; overscroll-behavior: none; }
+    #bevy { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+    #status {
+      position: fixed; inset: 0; display: grid; place-content: center; text-align: center;
+      pointer-events: none; background: radial-gradient(ellipse, #123538, #061115 70%);
+    }
+    #status strong {
+      font: 700 clamp(21px, 6vw, 38px) system-ui, sans-serif; letter-spacing: .17em;
+      padding: .28em .3em .28em .47em; border-block: 1px solid #8b6c52;
+    }
+    #status span { margin-top: 1.4em; color: #9ce3db; letter-spacing: .18em; font-size: 11px; }
+    @media (prefers-reduced-motion: no-preference) {
+      #status span { animation: pulse 1.2s ease-in-out infinite alternate; }
+      @keyframes pulse { to { opacity: .4; } }
+    }
+    #build { position: fixed; right: 6px; bottom: 4px; font-size: 10px; color: #92aba9; text-shadow: 0 1px 2px #041215; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <canvas id="bevy" tabindex="0"></canvas>
+  <div id="status" role="status"><strong>TILERIDER</strong><span>LOADING THE CHAMBER</span></div>
+  <!-- CI fills in the commit and build time; a local build shows "dev". -->
+  <div id="build" data-sha="PR #141 · b0a1fbe" data-time="2026-12-13 22:17 UTC"></div>
+  <script>
+    // Sound: browsers start Web Audio suspended until the page is used, and
+    // the game creates its audio context before that. Keep every context and
+    // resume them on the first touches, clicks and keys. On iOS, "playback"
+    // lets the game be heard with the ring/silent switch set to silent.
+    (function () {
+      const contexts = [];
+      for (const name of ["AudioContext", "webkitAudioContext"]) {
+        const Base = window[name];
+        if (!Base) continue;
+        window[name] = class extends Base {
+          constructor(...args) { super(...args); contexts.push(this); }
+        };
+      }
+      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}
+      const resume = () => {
+        for (const c of contexts) if (c.state !== "running") c.resume().catch(() => {});
+      };
+      for (const ev of ["pointerdown", "touchend", "click", "keydown"]) {
+        window.addEventListener(ev, resume, { capture: true, passive: true });
+      }
+    })();
+  </script>
+  <script type="module">
+    import init from "./tilerider.js";
+    const status = document.getElementById("status");
+    const canvas = document.getElementById("bevy");
+    const build = document.getElementById("build");
+    build.textContent = build.dataset.sha.startsWith("__")
+      ? "dev"
+      : `${build.dataset.sha} · ${build.dataset.time}`;
+    console.info("TileRider build:", build.textContent);
+    canvas.focus();
+    // Keep arrow keys and space from scrolling the page; leave system shortcuts alone.
+    window.addEventListener("keydown", (e) => {
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) e.preventDefault();
+    });
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+    // Bevy's winit loop throws a control-flow "exception" once running; that is expected.
+    init().catch((e) => {
+      if (!String(e).includes("Using exceptions for control flow")) {
+        status.textContent = "Failed to start: " + e;
+        throw e;
+      }
+    });
+    requestAnimationFrame(function hide() {
+      if (canvas.width > 0 && canvas.width !== 300) status.remove(); else requestAnimationFrame(hide);
+    });
+  </script>
+</body>
+</html>
